@@ -31,6 +31,22 @@ struct syscall_stats {
 	__u64 io_errors;
 	// histogram array for completed I/O operations, bucketed by duration
 	__u64 io_duration_hist[IO_HIST_BUCKETS];
+
+	// time budgets per category
+	__u64 futex_time_ns;
+    __u64 wait_time_ns;
+    __u64 io_time_ns;
+    __u64 other_time_ns;
+
+    // number of involuntary context switches
+    __u64 involuntary_switches;
+};
+
+// worst syscall in a given interval
+struct outlier {
+    __u64 duration_ns;
+    __u32 nr;
+    __s32 ret;
 };
 
 #endif /* OBSERVER_H */
