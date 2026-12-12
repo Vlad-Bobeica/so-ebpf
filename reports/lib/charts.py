@@ -24,18 +24,35 @@ def _ordered(values: set[str], preferred: list[str]) -> list[str]:
     return known + extra
 
 
-def _save(fig: plt.Figure, out_path: Path) -> Path:
+def _save(fig: plt.Figure, out_path: Path, rect: tuple[float, float, float, float] | None = None) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.tight_layout()
+    if rect is not None:
+        fig.tight_layout(rect=rect)
+    else:
+        fig.tight_layout()
     fig.savefig(out_path, dpi=200)
     plt.close(fig)
     return out_path
 
 
+def _fmt_compact(val: float) -> str:
+    abs_v = abs(val)
+    if abs_v >= 1_000_000:
+        return f"{val / 1_000_000:.1f}M"
+    if abs_v >= 1_000:
+        return f"{val / 1_000:.1f}k"
+    if val == int(val):
+        return f"{int(val)}"
+    return f"{val:.1f}"
+
+
 def _apply_y_scale(ax: plt.Axes, values: list[float], log_scale: bool) -> None:
-    if log_scale and any(v > 0 for v in values):
+    max_v = max(values, default=0)
+    if log_scale and max_v > 0:
         ax.set_yscale("symlog", linthresh=1)
-        ax.set_ylim(bottom=0)
+        ax.set_ylim(bottom=0, top=max_v * 12)
+    elif max_v > 0:
+        ax.set_ylim(bottom=0, top=max_v * 1.28)
 
 
 def plot_ipc_syscalls(
@@ -54,9 +71,9 @@ def plot_ipc_syscalls(
     lookup = {(r.workload, r.ipc): r for r in role_runs}
 
     x = np.arange(len(workloads))
-    width = 0.8 / max(len(ipcs), 1)
+    width = 0.72 / max(len(ipcs), 1)
 
-    fig, (ax_tot, ax_avg) = plt.subplots(1, 2, figsize=(12, 4.8))
+    fig, (ax_tot, ax_avg) = plt.subplots(1, 2, figsize=(14, 5.4))
     all_totals: list[float] = []
     all_avgs: list[float] = []
 
@@ -78,8 +95,20 @@ def plot_ipc_syscalls(
         bars_tot = ax_tot.bar(x + offset, totals, width, label=ipc, color=color)
         bars_avg = ax_avg.bar(x + offset, avgs, width, label=ipc, color=color)
 
-        ax_tot.bar_label(bars_tot, fmt="%d", padding=3, fontsize=8)
-        ax_avg.bar_label(bars_avg, fmt="%.1f", padding=3, fontsize=8)
+        ax_tot.bar_label(
+            bars_tot,
+            labels=[_fmt_compact(v) for v in totals],
+            padding=4,
+            fontsize=8,
+            rotation=35,
+        )
+        ax_avg.bar_label(
+            bars_avg,
+            labels=[_fmt_compact(v) for v in avgs],
+            padding=4,
+            fontsize=8,
+            rotation=35,
+        )
 
     scale_suffix = " [log]" if log_scale else ""
     for ax, title, ylabel, vals in [
@@ -91,9 +120,18 @@ def plot_ipc_syscalls(
         ax.set_xticks(x, workloads)
         _apply_y_scale(ax, vals, log_scale)
         ax.grid(axis="y", linestyle="--", alpha=0.4)
-        ax.legend(title="IPC")
 
-    return _save(fig, out_dir / f"ipc_syscalls_{role}.{fmt}")
+    handles, labels = ax_tot.get_legend_handles_labels()
+    fig.legend(
+        handles,
+        labels,
+        title="IPC",
+        loc="upper center",
+        ncol=len(ipcs),
+        bbox_to_anchor=(0.5, 0.99),
+    )
+
+    return _save(fig, out_dir / f"ipc_syscalls_{role}.{fmt}", rect=(0.0, 0.0, 1.0, 0.87))
 
 
 def plot_histogram_overview(runs: list[RunData], role: str, out_dir: Path, fmt: str) -> Path | None:
