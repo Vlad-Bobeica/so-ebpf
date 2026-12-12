@@ -80,6 +80,25 @@
 
 ---
 
+# LLM Usage & Thought Process
+* **Workflow & guardrails**:
+	- enforced a strict review-before-write workflow for the agent (every external fact had to be verified against documentation, and every code change was reviewed as a diff before being applied), as well as reading, debating and manually adding personal taste changes to all code before accepting any addition.
+* **How we used the LLM across the project**:
+	- **Crunching the new concepts and assisting with coding**: used it to understand how eBPF works, what the assignment implies, and then used it for prototyping and understanding the solution one snippet at a time; at all times it worked as a reviwer and instructor over the codebase, while the changes and additions themselves were added gradually and commented by hand
+	- **Environment debugging**: used it to map out the Bazel + `libbpf` skeleton build pipeline and diagnose three environment/kernel issues we hit along the way:
+		- modern kernel BTF unnamed embedded structs causing `-Wmissing-declarations` / `-Wmicrosoft-anon-tag` warnings in `vmlinux.h` (fixed cleanly with `-fms-extensions -Wno-microsoft-anon-tag` in `observer/BUILD.bazel`)
+		- a BPF verifier rejection (`dereference of modified ctx ptr`) after merging latency tracking into `on_sys_exit`, fixed by caching `ctx->id` and `ctx->ret` into local variables once
+	- **Visual reporting (`reports/`)**: designed the Python architecture step by step (`loader.py` → `charts.py` → `markdown.py` → `generate.py` → `run.sh`), walking through each file individually before writing it, then iteratively refining chart readability
+	- **Bonus feature design & verification**: helped with brainstorming bonus scenarios (`stress-ng --cpu 0`, `strace -c` overhead comparison, `updates.log` app-latency correlation, `net-sock-iovec`, multi-PID `target_slots`) and smoke-tested each script/build change before running the full suite on native Fedora KDE
+* **Team split & verification**:
+	- we split work between us in two halves:
+		- **bulk C coding** (most of the code for TODO 1-6 and all the bonus logging features)
+		- **visual & refinment** (features that have to do with visual reporting as well as applying bug fixes to the codebase, and protyping new ideas before investing the time to implement them)
+	- the split allowed us to work seamlessly and face very few bottlenecks, having frequent checkup sessions to review how each of us is dealing with his task at hand and brainstorm with every opportunity
+	- conclusions in this report come directly from empirical runs on our Fedora machine
+
+---
+
 # Analysis
 
 ## Summary Table
@@ -234,19 +253,3 @@
 * **Example output**: see `iovec` rows in the Syscall Activity, I/O Activity, and Application vs. Kernel Latency tables above
 * **What it shows**:
 	- `<compare net vs iovec syscall counts, read/write ops, and whether batching socket reads/writes improves end-to-end latency while per-message fsync remains the bottleneck>`
-
----
-
-# LLM Usage & Thought Process
-* **Workflow & guardrails**:
-	- enforced a strict review-before-write workflow (`llm/AI_RULES.md`): every external fact/kernel API had to be verified against documentation, and every code change was reviewed as a diff before being applied
-	- kept all AI rules and scratch notes isolated inside `llm/` (gitignored) so the repository stayed clean
-* **How we used the LLM across the project**:
-	- **Initial codebase scan & environment debugging**: used it to map out the Bazel + `libbpf` skeleton build pipeline and diagnose three environment/kernel issues we hit along the way:
-		- WSL2 `systemd=true` running in a child PID namespace (causing `bpf_get_current_pid_tgid()` to mismatch shell PIDs, leading us to move final benchmarking to native Fedora KDE)
-		- modern kernel BTF unnamed embedded structs causing `-Wmissing-declarations` / `-Wmicrosoft-anon-tag` warnings in `vmlinux.h` (fixed cleanly with `-fms-extensions -Wno-microsoft-anon-tag` in `observer/BUILD.bazel`)
-		- a BPF verifier rejection (`dereference of modified ctx ptr`) after merging latency tracking into `on_sys_exit`, fixed by caching `ctx->id` and `ctx->ret` into local variables once
-	- **Visual reporting & automation (`reports/`)**: designed the Python architecture step by step (`loader.py` → `charts.py` → `markdown.py` → `generate.py` → `run.sh`), walking through each file individually before writing it, then iteratively refining chart readability (`--log-scale`, compact angled labels, horizontal bars for 17-run outlier plots, clean annotations for 0-syscall runs)
-	- **Bonus feature design & verification**: brainstormed low-friction bonus scenarios (`stress-ng --cpu 0`, `strace -c` overhead comparison, `updates.log` app-latency correlation, `net-sock-iovec`, multi-PID `target_slots`) and smoke-tested each script/build change before running the full suite on native Fedora KDE
-* **Team split & verification**:
-	- core eBPF metrics (TODO 1–6, I/O tracking, latency percentiles, time budgets, `sched_switch` preemption, and diagnosis) were driven and verified alongside our teammate's commits, while all final numbers, charts, and conclusions in this report come directly from empirical runs on our Fedora machine
