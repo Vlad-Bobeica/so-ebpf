@@ -1,0 +1,4 @@
+bazel-*
+llm
+results
+MODULE.bazel.lock
