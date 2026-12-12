@@ -80,15 +80,23 @@ enum io_type {
 static __always_inline enum io_type classify_io_syscall(long nr)
 {
 	switch (nr) {
+	// file and pipe reads
 	case __NR_read:
 	case __NR_pread64:
 	case __NR_readv:
 	case __NR_preadv:
+	// socket reads
+	case __NR_recvfrom:
+	case __NR_recvmsg:
 		return IO_READ;
+	// file and pipe writes
 	case __NR_write:
 	case __NR_pwrite64:
 	case __NR_writev:
 	case __NR_pwritev:
+	// socket writes
+	case __NR_sendto:
+	case __NR_sendmsg:
 		return IO_WRITE;
 	case __NR_fsync:
 	case __NR_fdatasync:

@@ -218,6 +218,10 @@ static const char *syscall_name(unsigned int nr)
 	case __NR_openat:		return "openat";
 	case __NR_close:		return "close";
 	case __NR_nanosleep:	return "nanosleep";
+	case __NR_recvfrom:		return "recvfrom";
+	case __NR_sendto:		return "sendto";
+	case __NR_recvmsg:		return "recvmsg";
+	case __NR_sendmsg:		return "sendmsg";
 	default:				return NULL;
 	}
 }
