@@ -80,19 +80,47 @@ int on_sys_enter(void *ctx)
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
-	/*
-	 * TODO 3: For target threads:
-	 *  - look up the entry timestamp; if missing, increment unmatched_exits
-	 *  - compute the duration, delete the entry from syscall_start
-	 *  - increment the matching duration_hist bucket
-	 *  - increment errors if ctx->ret < 0
-	 */
+	// pid of process that triggered the tracepoint
+	__u64 pid_tgid = bpf_get_current_pid_tgid();
+	if (!is_target(pid_tgid)) // filter out if not target
+		return 0;
+
+	// get current CPU's struct syscall_stats
+	struct syscall_stats *s = this_cpu_stats();
+	if (!s)
+		return 0;
+
+	// look for the pointer to the entry timestamp
+	__u64 *tsp = bpf_map_lookup_elem(&syscall_start, &pid_tgid);
+	if (!tsp) {
+		s->unmatched_exits += 1;
+		return 0;
+	}
+
+	__u64 delta = bpf_ktime_get_ns() - *tsp;
+	// need to delete entry on syscall exit
+	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+
+	// get bucket for given duration and add data to the histogram
+	__u32 bucket = duration_bucket(delta);
+	s->duration_hist[bucket] += 1;
+
+	// check if syscall produced error
+	if (ctx->ret < 0)
+    	s->errors += 1;
+
 	return 0;
 }
 
 SEC("tracepoint/sched/sched_process_exit")
 int on_thread_exit(void *ctx)
 {
-	/* TODO 4: Remove the exiting target thread's entry from syscall_start. */
+	// pid of process that triggered the tracepoint
+	__u64 pid_tgid = bpf_get_current_pid_tgid();
+	if (!is_target(pid_tgid)) // filter out if not target
+		return 0;
+
+	// delete possible orphaned entry
+	bpf_map_delete_elem(&syscall_start, &pid_tgid);
 	return 0;
 }
