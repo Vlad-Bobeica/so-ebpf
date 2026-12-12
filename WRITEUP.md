@@ -52,10 +52,14 @@
 ### ./reports/generate.py
 * main Python CLI script coordinating loading, plotting (`--log-scale`, `--format`, workload/IPC/role filters), and Markdown summary generation
 
+### ./reports/compare_tools.py
+* benchmarks wall-clock runtime and syscall counts across 3 modes (`none` baseline, eBPF `observer`, and `strace -c`), saving `results/tool_comparison.json`, `reports/out/tool_comparison.md`, and overhead/validation charts
+
 ### ./reports/run.sh
 * creates the Python environment (`reports/env`) and installs required libs if absent
 * supports `--benchmark`, `--stress` (runs under `stress-ng --cpu 0`), and `--benchmark-all` to automate data collection before plotting
 * supports `--all-roles`, attaching a single multi-PID `observer` instance to both `consumer` and `producer` in the same run and splitting the output by `pid` into separate result files
+* supports `--compare-tools` (runs `compare_tools.py`) and `--run-all` (single command that cleans, runs all baseline + stressed benchmarks for both roles, runs the `strace -c` overhead comparison, and generates all plots and Markdown summaries)
 
 ## Root
 
@@ -162,3 +166,20 @@
 ```
 * **What it shows**:
 	- `<describe throughput drop (avg syscalls/s), longer run duration, and right-shift in syscall duration buckets under CPU contention>`
+
+## 5. Observer Overhead & `strace -c` Comparison
+* **What it does**: measures the runtime overhead of our eBPF `observer` relative to an unobserved baseline and compares both overhead and total syscall counts against `strace -c`
+* **How it was measured**: `reports/compare_tools.py` (or `./reports/run.sh --compare-tools` / `--run-all`) runs `cpu-intensive` and `io-intensive` across `shm`, `unix`, and `net` for 3 trials in each mode (`none`, `observer`, `strace -c`), recording mean ± stddev wall-clock time, `%` overhead, syscall count agreement, and the top syscalls reported by `strace -c`
+* **Example output** (*paste the generated tables from `reports/out/tool_comparison.md`*):
+
+| Workload | IPC | Baseline (ms) | eBPF Observer (ms) | eBPF Overhead | `strace -c` (ms) | `strace` Overhead |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| cpu-intensive | shm / unix / net | `<MS>` | `<MS>` | `<+X.X%>` | `<MS>` | `<+X.X%>` |
+| io-intensive | shm / unix / net | `<MS>` | `<MS>` | `<+X.X%>` | `<MS>` | `<+X.X%>` |
+
+* **What it shows**:
+	- `<describe eBPF overhead % vs strace -c slowdown (ptrace context-switch overhead) and how closely the syscall counts match>`
+	- `<list the dominant syscalls reported by strace -c for shm vs unix/net>`
+
+![Tracer overhead comparison](reports/out/tool_overhead_comparison.png)
+![Syscall count cross-validation](reports/out/tool_syscall_validation.png)

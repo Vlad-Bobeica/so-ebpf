@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Usage: ./reports/run.sh [--benchmark] [--stress] [--benchmark-all] [--all-roles] [generate.py flags...]
+# Usage: ./reports/run.sh [--run-all] [--benchmark] [--stress] [--benchmark-all] [--all-roles] [--compare-tools] [generate.py flags...]
 # Examples:
+#   ./reports/run.sh --run-all
 #   ./reports/run.sh --log-scale
 #   ./reports/run.sh --benchmark --log-scale
 #   ./reports/run.sh --stress --log-scale
 #   ./reports/run.sh --benchmark-all --log-scale
 #   ./reports/run.sh --benchmark-all --all-roles --log-scale
+#   ./reports/run.sh --compare-tools
 
 set -euo pipefail
 
@@ -15,13 +17,24 @@ env_dir="$script_dir/env"
 req_file="$script_dir/requirements.txt"
 stamp_file="$env_dir/.requirements.installed"
 
+run_clean=0
 run_benchmarks=0
 run_stress=0
 all_roles=0
+run_compare=0
 gen_args=()
 
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--run-all)
+		run_clean=1
+		run_benchmarks=1
+		run_stress=1
+		all_roles=1
+		run_compare=1
+		gen_args+=(--log-scale)
+		shift
+		;;
 	--benchmark)
 		run_benchmarks=1
 		shift
@@ -39,12 +52,21 @@ while [ $# -gt 0 ]; do
 		all_roles=1
 		shift
 		;;
+	--compare-tools)
+		run_compare=1
+		shift
+		;;
 	*)
 		gen_args+=("$1")
 		shift
 		;;
 	esac
 done
+
+if [ "$run_clean" -eq 1 ]; then
+	echo "Cleaning previous outputs..."
+	"$repo_root/clean.sh"
+fi
 
 sudo_cmd=sudo
 [ "$(id -u)" -eq 0 ] && sudo_cmd=
@@ -139,7 +161,7 @@ run_one_pair() {
 	popd >/dev/null
 }
 
-if [ "$run_benchmarks" -eq 1 ] || [ "$run_stress" -eq 1 ]; then
+if [ "$run_benchmarks" -eq 1 ] || [ "$run_stress" -eq 1 ] || [ "$run_compare" -eq 1 ]; then
 	echo "Building Bazel targets..."
 	(cd "$repo_root" && bazel build //... >/dev/null)
 fi
@@ -213,6 +235,14 @@ if [ ! -f "$stamp_file" ] || [ "$req_file" -nt "$stamp_file" ]; then
 	echo "Installing requirements from $req_file..."
 	"$env_dir/bin/pip" install --quiet -r "$req_file"
 	touch "$stamp_file"
+fi
+
+if [ "$run_compare" -eq 1 ]; then
+	if ! command -v strace >/dev/null 2>&1; then
+		echo "Error: strace not found. Install it (e.g. 'sudo dnf install -y strace')." >&2
+		exit 1
+	fi
+	"$env_dir/bin/python" "$script_dir/compare_tools.py"
 fi
 
 exec "$env_dir/bin/python" "$script_dir/generate.py" "${gen_args[@]}"

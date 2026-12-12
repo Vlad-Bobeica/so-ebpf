@@ -81,6 +81,8 @@ def parse_filename(path: Path) -> tuple[str, str, str] | None:
 
 
 def load_run(path: Path) -> RunData | None:
+    if path.name == "tool_comparison.json":
+        return None
     parsed = parse_filename(path)
     if parsed is None:
         print(f"[warn] Skipping unrecognized filename: {path.name}", file=sys.stderr)
