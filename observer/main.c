@@ -41,12 +41,22 @@ static void stats_add(struct syscall_stats *dst,
 {
 	int b;
 
+	// core stats
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		dst->duration_hist[b] += src->duration_hist[b];
 
 	dst->errors += src->errors;
 	dst->unmatched_exits += src->unmatched_exits;
 	dst->start_failures += src->start_failures;
+
+	// I/O stats
+	dst->read_bytes += src->read_bytes;
+	dst->write_bytes += src->write_bytes;
+	dst->read_operations += src->read_operations;
+	dst->write_operations += src->write_operations;
+	dst->io_errors += src->io_errors;
+	for (b = 0; b < IO_HIST_BUCKETS; b++)
+		dst->io_duration_hist[b] += src->io_duration_hist[b];
 }
 
 static void stats_sub(struct syscall_stats *dst,
@@ -54,12 +64,22 @@ static void stats_sub(struct syscall_stats *dst,
 {
 	int b;
 
+	// core stats
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		dst->duration_hist[b] -= src->duration_hist[b];
 
 	dst->errors -= src->errors;
 	dst->unmatched_exits -= src->unmatched_exits;
 	dst->start_failures -= src->start_failures;
+
+	// I/O stats
+	dst->read_bytes -= src->read_bytes;
+	dst->write_bytes -= src->write_bytes;
+	dst->read_operations -= src->read_operations;
+	dst->write_operations -= src->write_operations;
+	dst->io_errors -= src->io_errors;
+	for (b = 0; b < IO_HIST_BUCKETS; b++)
+		dst->io_duration_hist[b] -= src->io_duration_hist[b];
 }
 
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
@@ -92,6 +112,7 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		calls += s->duration_hist[b];
 
+	// core stats
 	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
@@ -103,7 +124,23 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		printf("%s%llu", b ? "," : "",
 			   (unsigned long long)s->duration_hist[b]);
-	printf("]}\n");
+	printf("]");
+
+	// I/O stats
+	printf(",\"read_bytes\":%llu", (unsigned long long)s->read_bytes);
+	printf(",\"write_bytes\":%llu", (unsigned long long)s->write_bytes);
+	printf(",\"read_operations\":%llu",
+		   (unsigned long long)s->read_operations);
+	printf(",\"write_operations\":%llu",
+		   (unsigned long long)s->write_operations);
+	printf(",\"io_errors\":%llu", (unsigned long long)s->io_errors);
+	printf(",\"io_duration_histogram_us\":[");
+	for (b = 0; b < IO_HIST_BUCKETS; b++)
+		printf("%s%llu", b ? "," : "",
+			   (unsigned long long)s->io_duration_hist[b]);
+	printf("]");
+
+	printf("}\n");
 	fflush(stdout);
 }
 
