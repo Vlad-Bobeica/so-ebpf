@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from .loader import BUCKET_LABELS, RunData
+
+
+def write_markdown_summary(
+    runs: list[RunData],
+    charts: list[Path],
+    out_dir: Path,
+) -> Path:
+    lines: list[str] = ["# eBPF Observer — Visual Report Summary", ""]
+
+    lines.append("## 1. Syscall Activity Summary")
+    lines.append("")
+    lines.append(
+        "| Workload | IPC | Role | Samples (s) | Total Syscalls | Avg/s | Peak/s | Errors | Unmatched | Start Fail |"
+    )
+    lines.append(
+        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    )
+    for r in runs:
+        lines.append(
+            f"| {r.workload} | {r.ipc} | {r.role} | {r.duration_sec} | "
+            f"{r.total_syscalls:,} | {r.avg_syscalls_per_sec:,.1f} | "
+            f"{r.peak_syscalls_per_sec:,} | {r.total_errors:,} | "
+            f"{r.total_unmatched_exits:,} | {r.total_start_failures:,} |"
+        )
+    lines.append("")
+
+    lines.append("## 2. Syscall Duration Distribution (%)")
+    lines.append("")
+    header_buckets = " | ".join(BUCKET_LABELS)
+    sep_buckets = " | ".join("---:" for _ in BUCKET_LABELS)
+    lines.append(f"| Workload | IPC | Role | {header_buckets} |")
+    lines.append(f"| :--- | :--- | :--- | {sep_buckets} |")
+    for r in runs:
+        pcts = " | ".join(f"{p:.1f}%" for p in r.histogram_pct)
+        lines.append(f"| {r.workload} | {r.ipc} | {r.role} | {pcts} |")
+    lines.append("")
+
+    section_num = 3
+    extra_keys = sorted({k for r in runs for k in r.extra_metrics})
+    if extra_keys:
+        lines.append(f"## {section_num}. Bonus Metrics Summary (mean / max)")
+        lines.append("")
+        header_extra = " | ".join(extra_keys)
+        sep_extra = " | ".join("---:" for _ in extra_keys)
+        lines.append(f"| Workload | IPC | Role | {header_extra} |")
+        lines.append(f"| :--- | :--- | :--- | {sep_extra} |")
+        for r in runs:
+            cells: list[str] = []
+            for k in extra_keys:
+                vals = r.extra_metrics.get(k)
+                if vals:
+                    mean_v = sum(vals) / len(vals)
+                    max_v = max(vals)
+                    cells.append(f"{mean_v:,.2f} / {max_v:,.2f}")
+                else:
+                    cells.append("—")
+            lines.append(f"| {r.workload} | {r.ipc} | {r.role} | {' | '.join(cells)} |")
+        lines.append("")
+        section_num += 1
+
+    if charts:
+        lines.append(f"## {section_num}. Generated Charts")
+        lines.append("")
+        for chart in charts:
+            rel = chart.relative_to(out_dir)
+            title = chart.stem.replace("_", " ")
+            lines.append(f"### {title}")
+            lines.append("")
+            lines.append(f"![{title}]({rel.as_posix()})")
+            lines.append("")
+
+    out_path = out_dir / "summary.md"
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return out_path
