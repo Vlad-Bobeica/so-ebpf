@@ -8,7 +8,13 @@
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-const volatile __u32 target_tgid;
+/* Watched process TGIDs mapped to their stats slot [0, MAX_TARGETS). */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, MAX_TARGETS);
+	__type(key, __u32);   /* tgid */
+	__type(value, __u32); /* slot index */
+} target_slots SEC(".maps");
 
 /* Syscall entry time per thread */
 struct {
@@ -20,21 +26,21 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, MAX_TARGETS);
 	__type(key, __u32);
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
-static __always_inline bool is_target(__u64 pid_tgid)
+static __always_inline __u32 *lookup_target_slot(__u64 pid_tgid)
 {
-	return (pid_tgid >> 32) == target_tgid;
+	__u32 tgid = (__u32)(pid_tgid >> 32);
+
+	return bpf_map_lookup_elem(&target_slots, &tgid);
 }
 
-static __always_inline struct syscall_stats *this_cpu_stats(void)
+static __always_inline struct syscall_stats *slot_cpu_stats(__u32 slot)
 {
-	__u32 zero = 0;
-
-	return bpf_map_lookup_elem(&stats, &zero);
+	return bpf_map_lookup_elem(&stats, &slot);
 }
 
 static __always_inline __u32 duration_bucket(__u64 ns)
@@ -48,7 +54,7 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 	// < 1 ms -> bucket 2
 	if (ns < NSEC_PER_MSEC)
 		return 2;
-	// < 10 ms -> bucker 3
+	// < 10 ms -> bucket 3
 	if (ns < 10ULL * NSEC_PER_MSEC)
 		return 3;
 	// >= 10 ms (no upper bound) -> bucket 4
@@ -90,7 +96,8 @@ int on_sys_enter(void *ctx)
 {
 	// pid of process that triggered the tracepoint
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
-	if (!is_target(pid_tgid)) // filter out if not target
+	__u32 *slot = lookup_target_slot(pid_tgid);
+	if (!slot) // filter out if not a watched target
 		return 0;
 
 	// timestamp of entry
@@ -99,9 +106,9 @@ int on_sys_enter(void *ctx)
 	// insert timestamp into syscall_start map
 	int err = bpf_map_update_elem(&syscall_start, &pid_tgid, &ts, BPF_ANY);
 	if (err) {
-		// get current CPU's struct syscall_stats
-		struct syscall_stats *s = this_cpu_stats();
-		if (s) // mandatory for epbf verifier
+		// get current CPU's struct syscall_stats for this target's slot
+		struct syscall_stats *s = slot_cpu_stats(*slot);
+		if (s) // mandatory for ebpf verifier
 			s->start_failures += 1;
 	}
 
@@ -113,11 +120,12 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
 	// pid of process that triggered the tracepoint
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
-	if (!is_target(pid_tgid)) // filter out if not target
+	__u32 *slot = lookup_target_slot(pid_tgid);
+	if (!slot) // filter out if not a watched target
 		return 0;
 
-	// get current CPU's struct syscall_stats
-	struct syscall_stats *s = this_cpu_stats();
+	// get current CPU's struct syscall_stats for this target's slot
+	struct syscall_stats *s = slot_cpu_stats(*slot);
 	if (!s)
 		return 0;
 
@@ -138,7 +146,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 
 	// check if syscall produced error
 	if (ctx->ret < 0)
-    	s->errors += 1;
+		s->errors += 1;
 
 	// get type of I/O syscall (IO_NONE if not I/O)
 	enum io_type io_syscall = classify_io_syscall(ctx->id);
@@ -151,7 +159,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	else if (io_syscall == IO_WRITE)
 		s->write_operations += 1;
 
-	// on succesful syscall, get return value which represents number of bytes read/written
+	// on successful syscall, get return value which represents number of bytes read/written
 	if (ctx->ret < 0) {
 		s->io_errors += 1;
 	} else {
@@ -172,7 +180,7 @@ int on_thread_exit(void *ctx)
 {
 	// pid of process that triggered the tracepoint
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
-	if (!is_target(pid_tgid)) // filter out if not target
+	if (!lookup_target_slot(pid_tgid)) // filter out if not a watched target
 		return 0;
 
 	// delete possible orphaned entry

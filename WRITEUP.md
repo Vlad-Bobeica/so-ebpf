@@ -1,11 +1,14 @@
 # Observer
 
-## ./observer/observer.bpf.d
-* kernel-side half that attaches functions to 3 tracepoints and writes to `syscall_start` and `stats` maps
+## ./observer/observer.h
+* shared definitions between kernel and user space: `MAX_TARGETS` (maximum simultaneously watched PIDs), histogram bucket counts, and `struct syscall_stats`
+
+## ./observer/observer.bpf.c
+* kernel-side half that attaches functions to 3 tracepoints, checks watched processes in `target_slots` (`tgid -> slot`), and writes to `syscall_start` and multi-slot `stats` maps
 * execution flow:
-	- `on_syscall_enter` runs when a thread makes a syscall : if that thread belongs to the process we're interested in, it saves the timestamp of entry in the map for active threads (`syscall_start`) or increments `start_failures` on timestamp storing error
-	- `on_sys_exit` runs when a syscall returns : if the thread who made it belongs to the process we're interested in, it logs data in the `stats` map
-	- `on_thread_exit` runs when a thread stops : if it belongs to the process of interest, it cleans up any possible orphaned `syscall_start` entries - these can happen if a thread is killed before the syscall it made gets to finish (for example `exit_group` which never returns to user space)
+	- `on_sys_enter` runs when a thread makes a syscall : if its `tgid` exists in `target_slots`, it saves the timestamp of entry in `syscall_start` or increments `start_failures` in that target's `stats` slot on error
+	- `on_sys_exit` runs when a syscall returns : if the thread belongs to a watched `tgid`, it logs data in that process's `stats` slot
+	- `on_thread_exit` runs when a thread stops : if it belongs to any watched `tgid`, it cleans up any possible orphaned `syscall_start` entries - these can happen if a thread is killed before the syscall it made gets to finish (for example `exit_group` which never returns to user space)
 * data:
 	- Core data:
 		- histogram of duration calculated using as difference between exit and entry timestamps
@@ -15,10 +18,12 @@
 		- histogram of duration only for the I/O syscalls
 
 ## ./observer/main.c
-* user-space half that loads and attaches the kernel-side eBPF program, sets the target process, and once per second reads the `stats` map, converts cumulative counters into per-interval deltas, and emits one JSON line per sample
+* user-space half that loads and attaches the kernel-side eBPF program, registers `1 .. MAX_TARGETS` target PIDs in `target_slots` before attaching, and once per second reads each target's slot from `stats`, converts cumulative counters into per-interval deltas, and emits one JSON line per watched PID
 * execution flow:
+	- `parse_targets` validates `1 .. MAX_TARGETS` CLI PIDs and rejects duplicates
 	- `stats_sub` subtracts every field of src from the corresponding field of dst, mirroring stats_add
-	- `read_totals` reads key 0 from the per-CPU stats map, then loops over every CPU slot and sums them via stats_add into a single total
+	- `read_totals` reads a given target `slot` from the per-CPU `stats` map, then loops over every CPU and sums them via `stats_add` into a single total
+	- sampling loop keeps `prev[slot]` per watched process and prints all watched PIDs with the same 1-second tick timestamp
 
 # Reports
 
@@ -38,6 +43,8 @@
 ## ./reports/run.sh
 * generates python environment with required libs if absent
 * allows running of the python script without needing to have the python environment manually loaded
+* supports `--benchmark`, `--stress` (runs under `stress-ng --cpu 0`), and `--benchmark-all` to automate data collection before plotting
+* supports `--all-roles`, attaching a single multi-PID `observer` instance to both `consumer` and `producer` in the same run and splitting the output by `pid` into separate result files
 
 # Root
 

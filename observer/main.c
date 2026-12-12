@@ -36,6 +36,30 @@ static int parse_pid(const char *str, pid_t *pid)
 	return 0;
 }
 
+static int parse_targets(int argc, char **argv, pid_t *pids, int *ntargets)
+{
+	int count = argc - 1;
+	int i, j;
+
+	if (count < 1 || count > MAX_TARGETS)
+		return -1;
+
+	for (i = 0; i < count; i++) {
+		if (parse_pid(argv[i + 1], &pids[i]) != 0)
+			return -1;
+
+		for (j = 0; j < i; j++) {
+			if (pids[j] == pids[i]) {
+				fprintf(stderr, "Duplicate PID: %d\n", pids[i]);
+				return -1;
+			}
+		}
+	}
+
+	*ntargets = count;
+	return 0;
+}
+
 static void stats_add(struct syscall_stats *dst,
 			  const struct syscall_stats *src)
 {
@@ -82,16 +106,15 @@ static void stats_sub(struct syscall_stats *dst,
 		dst->io_duration_hist[b] -= src->io_duration_hist[b];
 }
 
-static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-			   int ncpus, struct syscall_stats *total)
+static int read_totals(const struct bpf_map *map, __u32 slot,
+			   struct syscall_stats *percpu, int ncpus,
+			   struct syscall_stats *total)
 {
-	// only valid key for the single-entry per-CPU map
-	__u32 zero = 0;
 	int cpu;
 	int err;
 	size_t value_size = (size_t)ncpus * sizeof(*percpu);
 
-	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), percpu, value_size, 0);
+	err = bpf_map__lookup_elem(map, &slot, sizeof(slot), percpu, value_size, 0);
 	if (err)
 		return err;
 
@@ -104,7 +127,7 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 	return 0;
 }
 
-static void print_sample(pid_t pid, const struct syscall_stats *s)
+static void print_sample(time_t ts, pid_t pid, const struct syscall_stats *s)
 {
 	unsigned long long calls = 0;
 	int b;
@@ -113,7 +136,7 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 		calls += s->duration_hist[b];
 
 	// core stats
-	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
+	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)ts, pid);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
 	printf(",\"unmatched_exits\":%llu",
@@ -146,16 +169,19 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 
 int main(int argc, char **argv)
 {
-	struct syscall_stats prev = {0}, cur, delta;
+	struct syscall_stats prev[MAX_TARGETS] = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
 	struct observer_bpf *skel = NULL;
+	pid_t pids[MAX_TARGETS];
+	int ntargets = 0;
 	int ret = 1;
 	int ncpus;
-	pid_t pid;
 	int err;
+	int i;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
+	if (parse_targets(argc, argv, pids, &ntargets) != 0) {
+		fprintf(stderr, "Usage: %s PID [PID ...] (up to %d PIDs)\n",
+			argv[0], MAX_TARGETS);
 		return 1;
 	}
 
@@ -177,36 +203,64 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Failed to open BPF object\n");
 		goto out;
 	}
-	skel->rodata->target_tgid = pid;
 
 	err = observer_bpf__load(skel);
-	if (!err)
-		err = observer_bpf__attach(skel);
 	if (err) {
-		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
+		fprintf(stderr, "Failed to load BPF programs: %s\n",
+			strerror(-err));
+		goto out;
+	}
+
+	/* Populate target_slots before attaching so no initial events are missed. */
+	for (i = 0; i < ntargets; i++) {
+		__u32 tgid = (__u32)pids[i];
+		__u32 slot = (__u32)i;
+
+		err = bpf_map__update_elem(skel->maps.target_slots,
+					   &tgid, sizeof(tgid),
+					   &slot, sizeof(slot), BPF_ANY);
+		if (err) {
+			fprintf(stderr, "Failed to register PID %d: %s\n",
+				pids[i], strerror(-err));
+			goto out;
+		}
+	}
+
+	err = observer_bpf__attach(skel);
+	if (err) {
+		fprintf(stderr, "Failed to attach BPF programs: %s\n",
 			strerror(-err));
 		goto out;
 	}
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	fprintf(stderr, "Watching %d PID(s):", ntargets);
+	for (i = 0; i < ntargets; i++)
+		fprintf(stderr, " %d", pids[i]);
+	fprintf(stderr, "; Ctrl-C to stop.\n");
 
 	while (!stopping) {
+		time_t now;
+
 		sleep(SAMPLE_INTERVAL_SEC);
 		if (stopping)
 			break; /* don't emit a partial interval */
 
-		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
-		if (err) {
-			fprintf(stderr, "Failed to read stats: %s\n",
-				strerror(-err));
-			goto out;
+		now = time(NULL);
+		for (i = 0; i < ntargets; i++) {
+			err = read_totals(skel->maps.stats, (__u32)i,
+					  percpu, ncpus, &cur);
+			if (err) {
+				fprintf(stderr, "Failed to read stats for PID %d: %s\n",
+					pids[i], strerror(-err));
+				goto out;
+			}
+			delta = cur;
+			stats_sub(&delta, &prev[i]);
+			prev[i] = cur;
+			print_sample(now, pids[i], &delta);
 		}
-		delta = cur;
-		stats_sub(&delta, &prev);
-		prev = cur;
-		print_sample(pid, &delta);
 	}
 	ret = 0;
 
