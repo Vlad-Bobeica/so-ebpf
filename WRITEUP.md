@@ -1,7 +1,7 @@
 # Test Environment
-* OS: Fedora KDE (Linux `<uname -r>`)
-* CPU: `<CPU model>` (`<nproc>` cores)
-* Storage: `<NVMe / SSD>`
+* OS: Fedora Linux 45 (KDE Plasma Desktop Edition) (Linux `7.3.8-300.fc45.x86_64`)
+* CPU: AMD Ryzen AI 9 465 w/ Radeon 880M (20 logical CPUs)
+* Storage: NVMe SSD (`YMTC YMSS2ED08B89MC`)
 
 ---
 
