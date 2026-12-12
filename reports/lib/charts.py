@@ -150,6 +150,18 @@ def plot_histogram_overview(runs: list[RunData], role: str, out_dir: Path, fmt: 
         ax.barh(y, vals, left=left, label=b_label, color=BUCKET_COLORS[b_idx])
         left += vals
 
+    for row_idx, r in enumerate(role_runs):
+        if sum(r.histogram_totals) == 0:
+            ax.text(
+                2.0,
+                row_idx,
+                "no syscalls captured",
+                va="center",
+                fontsize=8,
+                style="italic",
+                color="#666666",
+            )
+
     ax.set_yticks(y, labels)
     ax.invert_yaxis()
     ax.set_xlim(0, 100)
@@ -173,23 +185,37 @@ def plot_workload_histograms(runs: list[RunData], role: str, out_dir: Path, fmt:
         width = 0.8 / max(len(w_runs), 1)
         fig, ax = plt.subplots(figsize=(9, 4.5))
 
-        for idx, r in enumerate(w_runs):
-            offset = (idx - (len(w_runs) - 1) / 2) * width
-            bars = ax.bar(
-                x + offset,
-                r.histogram_pct,
-                width,
-                label=r.ipc,
-                color=IPC_COLORS.get(r.ipc, None),
+        if all(sum(r.histogram_totals) == 0 for r in w_runs):
+            ax.text(
+                0.5,
+                0.5,
+                "No syscalls captured\n(process exited before observer attached)",
+                transform=ax.transAxes,
+                ha="center",
+                va="center",
+                fontsize=11,
+                style="italic",
+                color="#666666",
             )
-            ax.bar_label(bars, fmt="%.1f%%", padding=2, fontsize=7)
+        else:
+            for idx, r in enumerate(w_runs):
+                offset = (idx - (len(w_runs) - 1) / 2) * width
+                bars = ax.bar(
+                    x + offset,
+                    r.histogram_pct,
+                    width,
+                    label=r.ipc,
+                    color=IPC_COLORS.get(r.ipc, None),
+                )
+                lbls = [f"{v:.1f}%" if v > 0 else "" for v in r.histogram_pct]
+                ax.bar_label(bars, labels=lbls, padding=2, fontsize=7)
+            ax.legend(title="IPC")
 
         ax.set_xticks(x, BUCKET_LABELS)
         ax.set_ylabel("Share of Syscalls (%)")
         ax.set_title(f"{workload} — Syscall Duration Histogram ({role})")
         ax.set_ylim(0, 110)
         ax.grid(axis="y", linestyle="--", alpha=0.4)
-        ax.legend(title="IPC")
 
         generated.append(_save(fig, out_dir / f"histogram_{workload}_{role}.{fmt}"))
     return generated
@@ -212,16 +238,36 @@ def plot_timeseries(
     for workload, w_runs in by_workload.items():
         fig, ax = plt.subplots(figsize=(9, 4.2))
         all_vals: list[float] = []
+        max_t = 0
         for r in w_runs:
             all_vals.extend(r.syscalls_per_sec)
+            if r.elapsed_sec:
+                max_t = max(max_t, max(r.elapsed_sec))
+            single_point = len(r.elapsed_sec) == 1
             ax.plot(
                 r.elapsed_sec,
                 r.syscalls_per_sec,
                 marker="o",
-                markersize=3,
+                markersize=6 if single_point else 3,
                 linewidth=1.8,
                 label=r.ipc,
                 color=IPC_COLORS.get(r.ipc, None),
+            )
+        if max_t == 0:
+            ax.set_xlim(-0.5, 1.5)
+            ax.set_xticks([0, 1])
+        if not any(v > 0 for v in all_vals):
+            ax.set_ylim(0, 10)
+            ax.text(
+                0.5,
+                0.5,
+                "0 syscalls captured",
+                transform=ax.transAxes,
+                ha="center",
+                va="center",
+                fontsize=11,
+                style="italic",
+                color="#666666",
             )
         ax.set_xlabel("Elapsed Time (s)")
         ax.set_ylabel("Syscalls / sec")
