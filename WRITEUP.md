@@ -234,3 +234,19 @@
 * **Example output**: see `iovec` rows in the Syscall Activity, I/O Activity, and Application vs. Kernel Latency tables above
 * **What it shows**:
 	- `<compare net vs iovec syscall counts, read/write ops, and whether batching socket reads/writes improves end-to-end latency while per-message fsync remains the bottleneck>`
+
+---
+
+# LLM Usage & Thought Process
+* **Workflow & guardrails**:
+	- enforced a strict review-before-write workflow (`llm/AI_RULES.md`): every external fact/kernel API had to be verified against documentation, and every code change was reviewed as a diff before being applied
+	- kept all AI rules and scratch notes isolated inside `llm/` (gitignored) so the repository stayed clean
+* **How we used the LLM across the project**:
+	- **Initial codebase scan & environment debugging**: used it to map out the Bazel + `libbpf` skeleton build pipeline and diagnose three environment/kernel issues we hit along the way:
+		- WSL2 `systemd=true` running in a child PID namespace (causing `bpf_get_current_pid_tgid()` to mismatch shell PIDs, leading us to move final benchmarking to native Fedora KDE)
+		- modern kernel BTF unnamed embedded structs causing `-Wmissing-declarations` / `-Wmicrosoft-anon-tag` warnings in `vmlinux.h` (fixed cleanly with `-fms-extensions -Wno-microsoft-anon-tag` in `observer/BUILD.bazel`)
+		- a BPF verifier rejection (`dereference of modified ctx ptr`) after merging latency tracking into `on_sys_exit`, fixed by caching `ctx->id` and `ctx->ret` into local variables once
+	- **Visual reporting & automation (`reports/`)**: designed the Python architecture step by step (`loader.py` → `charts.py` → `markdown.py` → `generate.py` → `run.sh`), walking through each file individually before writing it, then iteratively refining chart readability (`--log-scale`, compact angled labels, horizontal bars for 17-run outlier plots, clean annotations for 0-syscall runs)
+	- **Bonus feature design & verification**: brainstormed low-friction bonus scenarios (`stress-ng --cpu 0`, `strace -c` overhead comparison, `updates.log` app-latency correlation, `net-sock-iovec`, multi-PID `target_slots`) and smoke-tested each script/build change before running the full suite on native Fedora KDE
+* **Team split & verification**:
+	- core eBPF metrics (TODO 1–6, I/O tracking, latency percentiles, time budgets, `sched_switch` preemption, and diagnosis) were driven and verified alongside our teammate's commits, while all final numbers, charts, and conclusions in this report come directly from empirical runs on our Fedora machine
