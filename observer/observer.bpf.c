@@ -31,6 +31,14 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
+// each interval reports its worst, not the worst since program start
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct outlier);
+} worst_syscall SEC(".maps");
+
 static __always_inline __u32 *lookup_target_slot(__u64 pid_tgid)
 {
 	__u32 tgid = (__u32)(pid_tgid >> 32);
@@ -89,6 +97,40 @@ static __always_inline enum io_type classify_io_syscall(long nr)
 	default:
 		return IO_NONE;
 	}
+}
+
+static __always_inline bool is_wait_syscall(long nr)
+{
+	switch (nr) {
+	case __NR_epoll_wait:
+	case __NR_epoll_pwait:
+	case __NR_poll:
+	case __NR_ppoll:
+	case __NR_select:
+	case __NR_pselect6:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static __always_inline void track_worst(__u64 delta, __u32 nr, __s32 ret)
+{
+	__u32 zero = 0;
+	struct outlier *cur;
+
+	// get pointer to current outlier
+	cur = bpf_map_lookup_elem(&worst_syscall, &zero);
+	if (!cur)
+		return;
+	// if new delta isn't worse, do nothing
+	if (delta <= cur->duration_ns)
+		return;
+
+	// update de worst syscall
+	cur->duration_ns = delta;
+	cur->nr = nr;
+	cur->ret = ret;
 }
 
 SEC("tracepoint/raw_syscalls/sys_enter")
@@ -150,6 +192,21 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 
 	// get type of I/O syscall (IO_NONE if not I/O)
 	enum io_type io_syscall = classify_io_syscall(ctx->id);
+
+	// increment time budgets depending on syscall type
+	if (io_syscall != IO_NONE)
+		s->io_time_ns += delta;
+	else if (ctx->id == __NR_futex)
+		s->futex_time_ns += delta;
+	else if (is_wait_syscall(ctx->id))
+		s->wait_time_ns += delta;
+	else
+		s->other_time_ns += delta;
+
+	// update the worst syscall
+	track_worst(delta, (__u32)ctx->id, (__s32)ctx->ret);
+	
+	// abort I/O logic if syscall isn't relevant
 	if (io_syscall == IO_NONE)
 		return 0;
 
@@ -185,5 +242,26 @@ int on_thread_exit(void *ctx)
 
 	// delete possible orphaned entry
 	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+	return 0;
+}
+
+SEC("tracepoint/sched/sched_switch")
+int on_sched_switch(struct trace_event_raw_sched_switch *ctx)
+{
+	// pid of process that triggered the tracepoint
+	__u64 pid_tgid = bpf_get_current_pid_tgid();
+	if (!lookup_target_slot(pid_tgid))
+		return 0;
+
+	// prev_state == 0 means the task was still runnable but the scheduler took the CPU away
+	// if not 0, it means the switch was voluntary
+	if (ctx->prev_state != 0)
+		return 0;
+
+	// get current CPU's struct syscall_stats for this target's slot
+	struct syscall_stats *s = this_cpu_stats();
+	if (s)
+		s->involuntary_switches += 1;
+
 	return 0;
 }
