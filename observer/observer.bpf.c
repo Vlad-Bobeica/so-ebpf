@@ -31,10 +31,10 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
-// each interval reports its worst, not the worst since program start
+// each interval reports its worst per target, not the worst since program start
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, MAX_TARGETS);
 	__type(key, __u32);
 	__type(value, struct outlier);
 } worst_syscall SEC(".maps");
@@ -122,20 +122,19 @@ static __always_inline bool is_wait_syscall(long nr)
 	}
 }
 
-static __always_inline void track_worst(__u64 delta, __u32 nr, __s32 ret)
+static __always_inline void track_worst(__u32 slot, __u64 delta, __u32 nr, __s32 ret)
 {
-	__u32 zero = 0;
 	struct outlier *cur;
 
-	// get pointer to current outlier
-	cur = bpf_map_lookup_elem(&worst_syscall, &zero);
+	// get pointer to current outlier for this target slot
+	cur = bpf_map_lookup_elem(&worst_syscall, &slot);
 	if (!cur)
 		return;
 	// if new delta isn't worse, do nothing
 	if (delta <= cur->duration_ns)
 		return;
 
-	// update de worst syscall
+	// update the worst syscall
 	cur->duration_ns = delta;
 	cur->nr = nr;
 	cur->ret = ret;
@@ -194,25 +193,29 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	__u32 bucket = duration_bucket(delta);
 	s->duration_hist[bucket] += 1;
 
+	// read ctx fields once into locals so clang never forms a modified ctx ptr
+	long syscall_id = ctx->id;
+	long ret = ctx->ret;
+
 	// check if syscall produced error
-	if (ctx->ret < 0)
+	if (ret < 0)
 		s->errors += 1;
 
 	// get type of I/O syscall (IO_NONE if not I/O)
-	enum io_type io_syscall = classify_io_syscall(ctx->id);
+	enum io_type io_syscall = classify_io_syscall(syscall_id);
 
 	// increment time budgets depending on syscall type
 	if (io_syscall != IO_NONE)
 		s->io_time_ns += delta;
-	else if (ctx->id == __NR_futex)
+	else if (syscall_id == __NR_futex)
 		s->futex_time_ns += delta;
-	else if (is_wait_syscall(ctx->id))
+	else if (is_wait_syscall(syscall_id))
 		s->wait_time_ns += delta;
 	else
 		s->other_time_ns += delta;
 
 	// update the worst syscall
-	track_worst(delta, (__u32)ctx->id, (__s32)ctx->ret);
+	track_worst(*slot, delta, (__u32)syscall_id, (__s32)ret);
 	
 	// abort I/O logic if syscall isn't relevant
 	if (io_syscall == IO_NONE)
@@ -225,13 +228,13 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		s->write_operations += 1;
 
 	// on successful syscall, get return value which represents number of bytes read/written
-	if (ctx->ret < 0) {
+	if (ret < 0) {
 		s->io_errors += 1;
 	} else {
 		if (io_syscall == IO_READ)
-			s->read_bytes += (__u64)ctx->ret;
+			s->read_bytes += (__u64)ret;
 		else if (io_syscall == IO_WRITE)
-			s->write_bytes += (__u64)ctx->ret;
+			s->write_bytes += (__u64)ret;
 	}
 
 	// add data to I/O histogram
@@ -258,7 +261,8 @@ int on_sched_switch(struct trace_event_raw_sched_switch *ctx)
 {
 	// pid of process that triggered the tracepoint
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
-	if (!lookup_target_slot(pid_tgid))
+	__u32 *slot = lookup_target_slot(pid_tgid);
+	if (!slot)
 		return 0;
 
 	// prev_state == 0 means the task was still runnable but the scheduler took the CPU away
@@ -267,7 +271,7 @@ int on_sched_switch(struct trace_event_raw_sched_switch *ctx)
 		return 0;
 
 	// get current CPU's struct syscall_stats for this target's slot
-	struct syscall_stats *s = this_cpu_stats();
+	struct syscall_stats *s = slot_cpu_stats(*slot);
 	if (s)
 		s->involuntary_switches += 1;
 

@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <asm/unistd.h>
 #include <linux/types.h>
 #include <bpf/libbpf.h>
 
@@ -120,18 +121,17 @@ static void stats_sub(struct syscall_stats *dst,
 	dst->involuntary_switches -= src->involuntary_switches;
 }
 
-// read the current worst-syscall outlier
+// read the current worst-syscall outlier for a target slot
 // then reset the slot to zero for the next interval
-static int read_and_reset_outlier(const struct bpf_map *map,
+static int read_and_reset_outlier(const struct bpf_map *map, __u32 slot,
 				  struct outlier *out)
 {
 	struct outlier zero_outlier = {0};
-	__u32 zero = 0;
 	int err;
 
-	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), out, sizeof(*out), 0);
+	err = bpf_map__lookup_elem(map, &slot, sizeof(slot), out, sizeof(*out), 0);
 
-	bpf_map__update_elem(map, &zero, sizeof(zero),
+	bpf_map__update_elem(map, &slot, sizeof(slot),
 			     &zero_outlier, sizeof(zero_outlier), 0);
 
 	return err;
@@ -242,13 +242,30 @@ static const char *diagnose(const struct syscall_stats *s,
 	return "none";
 }
 
-static void print_sample(time_t ts, pid_t pid, const struct syscall_stats *s)
+static void print_sample(time_t ts, pid_t pid, const struct syscall_stats *s,
+			 const struct outlier *worst)
 {
 	unsigned long long calls = 0;
+	unsigned long long total_time_ns;
+	double p50, p99, p999;
+	double futex_pct = 0.0, wait_pct = 0.0, io_pct = 0.0;
+	const char *name;
 	int b;
 
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		calls += s->duration_hist[b];
+
+	p50 = percentile_us(s->duration_hist, 0.50);
+	p99 = percentile_us(s->duration_hist, 0.99);
+	p999 = percentile_us(s->duration_hist, 0.999);
+
+	total_time_ns = s->futex_time_ns + s->wait_time_ns +
+			s->io_time_ns + s->other_time_ns;
+	if (total_time_ns > 0) {
+		futex_pct = 100.0 * (double)s->futex_time_ns / (double)total_time_ns;
+		wait_pct = 100.0 * (double)s->wait_time_ns / (double)total_time_ns;
+		io_pct = 100.0 * (double)s->io_time_ns / (double)total_time_ns;
+	}
 
 	// core stats
 	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)ts, pid);
@@ -397,7 +414,7 @@ int main(int argc, char **argv)
 					pids[i], strerror(-err));
 				goto out;
 			}
-			err = read_and_reset_outlier(skel->maps.worst_syscall, &worst);
+			err = read_and_reset_outlier(skel->maps.worst_syscall, (__u32)i, &worst);
 			if (err) {
 				// not fatal because outlier is informational
 				// zero it so we still print
@@ -406,7 +423,7 @@ int main(int argc, char **argv)
 			delta = cur;
 			stats_sub(&delta, &prev[i]);
 			prev[i] = cur;
-			print_sample(now, pids[i], &delta);
+			print_sample(now, pids[i], &delta, &worst);
 		}
 	}
 	ret = 0;
