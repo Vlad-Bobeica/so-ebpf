@@ -56,6 +56,14 @@ def _fmt_bytes(val: float) -> str:
     return f"{val:.1f}GB"
 
 
+def _fmt_us(val: float) -> str:
+    if val >= 1_000_000:
+        return f"{val / 1_000_000:.2f}s"
+    if val >= 1_000:
+        return f"{val / 1_000:.1f}ms"
+    return f"{val:.0f}us"
+
+
 def _apply_y_scale(ax: plt.Axes, values: list[float], log_scale: bool) -> None:
     max_v = max(values, default=0)
     if log_scale and max_v > 0:
@@ -421,6 +429,125 @@ def plot_io_charts(
     return generated
 
 
+def plot_latency_charts(
+    runs: list[RunData],
+    role: str,
+    out_dir: Path,
+    fmt: str,
+    log_scale: bool = False,
+) -> list[Path]:
+    role_runs = [r for r in runs if r.role == role and r.has_latency_stats]
+    if not role_runs:
+        return []
+
+    generated: list[Path] = []
+    labels = [f"{r.workload}\n({r.ipc})" for r in role_runs]
+    x = np.arange(len(role_runs))
+    scale_suffix = " [log]" if log_scale else ""
+
+    # 1. Latency Percentiles (p50, p99, p99.9)
+    fig, ax = plt.subplots(figsize=(max(10, 1.5 * len(role_runs) + 2), 5.2))
+    width = 0.25
+    p_series = [
+        ("p50", [r.avg_p50_us for r in role_runs], "#2a9d8f"),
+        ("p99", [r.avg_p99_us for r in role_runs], "#f4a261"),
+        ("p99.9", [r.avg_p999_us for r in role_runs], "#e76f51"),
+    ]
+    all_p: list[float] = []
+    for idx, (name, vals, color) in enumerate(p_series):
+        all_p.extend(vals)
+        bars = ax.bar(x + (idx - 1) * width, vals, width, label=name, color=color)
+        ax.bar_label(
+            bars,
+            labels=[_fmt_us(v) if v > 0 else "0" for v in vals],
+            padding=4,
+            fontsize=7.5,
+            rotation=35,
+        )
+    ax.set_xticks(x, labels, fontsize=8)
+    ax.set_ylabel("Latency (us)")
+    ax.set_title(f"Syscall Latency Percentiles (p50 / p99 / p99.9) ({role}){scale_suffix}")
+    _apply_y_scale(ax, all_p, log_scale)
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.legend(title="Percentile")
+    generated.append(_save(fig, out_dir / f"latency_percentiles_{role}.{fmt}"))
+
+    # 2. Time Budget Breakdown (Futex / Wait / I/O / Other)
+    y = np.arange(len(role_runs))
+    fig, ax = plt.subplots(figsize=(11, max(3.5, 0.65 * len(role_runs) + 1.5)))
+    left = np.zeros(len(role_runs))
+    budget_parts = [
+        ("Futex", [r.avg_futex_pct for r in role_runs], "#e76f51"),
+        ("Wait", [r.avg_wait_pct for r in role_runs], "#f4a261"),
+        ("I/O", [r.avg_io_pct for r in role_runs], "#2a9d8f"),
+        ("Other", [r.avg_other_pct for r in role_runs], "#264653"),
+    ]
+    for name, vals, color in budget_parts:
+        arr = np.array(vals)
+        ax.barh(y, arr, left=left, label=name, color=color)
+        left += arr
+    for row_idx, r in enumerate(role_runs):
+        if r.avg_futex_pct + r.avg_wait_pct + r.avg_io_pct == 0:
+            ax.text(
+                2.0,
+                row_idx,
+                "no syscall time captured",
+                va="center",
+                fontsize=8,
+                style="italic",
+                color="#666666",
+            )
+        elif r.primary_diagnosis != "none":
+            ax.text(
+                101.5,
+                row_idx,
+                r.primary_diagnosis,
+                va="center",
+                fontsize=8,
+                color="#333333",
+            )
+    ax.set_yticks(y, labels)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 128)
+    ax.set_xticks([0, 20, 40, 60, 80, 100])
+    ax.set_xlabel("Share of Total Syscall Time (%)")
+    ax.set_title(f"Syscall Time Budget & Diagnosis ({role})")
+    ax.grid(axis="x", linestyle="--", alpha=0.4)
+    ax.legend(title="Category", bbox_to_anchor=(1.02, 1), loc="upper left")
+    generated.append(_save(fig, out_dir / f"time_budget_{role}.{fmt}"))
+
+    # 3. Involuntary Context Switches + Worst Syscall Outlier
+    fig, (ax_sw, ax_out) = plt.subplots(1, 2, figsize=(14, 5.2))
+    sw_vals = [r.total_involuntary_switches for r in role_runs]
+    out_vals = [r.worst_syscall_us for r in role_runs]
+    b_sw = ax_sw.bar(x, sw_vals, color="#457b9d")
+    b_out = ax_out.bar(x, out_vals, color="#e76f51")
+    ax_sw.bar_label(b_sw, labels=[_fmt_compact(v) for v in sw_vals], padding=4, fontsize=8, rotation=30)
+    ax_out.bar_label(
+        b_out,
+        labels=[
+            f"{r.worst_syscall_name}\n({_fmt_us(r.worst_syscall_us)})"
+            if r.worst_syscall_us > 0
+            else "0"
+            for r in role_runs
+        ],
+        padding=4,
+        fontsize=7.5,
+    )
+    for ax, title, ylabel, vals in [
+        (ax_sw, f"Involuntary Context Switches ({role}){scale_suffix}", "Switches", sw_vals),
+        (ax_out, f"Worst Syscall Outlier ({role}){scale_suffix}", "Max Duration (us)", out_vals),
+    ]:
+        ax.set_title(title)
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(x, labels, fontsize=8)
+        _apply_y_scale(ax, vals, log_scale)
+        ax.grid(axis="y", linestyle="--", alpha=0.4)
+    generated.append(_save(fig, out_dir / f"preemption_and_outliers_{role}.{fmt}"))
+
+    return generated
+
+
 def plot_bonus_metrics(runs: list[RunData], role: str, out_dir: Path, fmt: str) -> list[Path]:
     role_runs = [r for r in runs if r.role == role]
     metric_names = sorted({k for r in role_runs for k in r.extra_metrics})
@@ -478,5 +605,6 @@ def generate_all_charts(
         generated.extend(plot_workload_histograms(runs, role, out_dir, fmt))
         generated.extend(plot_timeseries(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_io_charts(runs, role, out_dir, fmt, log_scale=log_scale))
+        generated.extend(plot_latency_charts(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_bonus_metrics(runs, role, out_dir, fmt))
     return generated

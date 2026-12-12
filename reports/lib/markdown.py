@@ -79,6 +79,31 @@ def write_markdown_summary(
         lines.append("")
         section_num += 1
 
+    lat_runs = [r for r in runs if r.has_latency_stats]
+    if lat_runs:
+        lines.append(f"## {section_num}. Latency Percentiles, Time Budget & Diagnosis")
+        lines.append("")
+        lines.append(
+            "| Workload | IPC | Role | p50 (us) | p99 (us) | p99.9 (us) | Futex % | Wait % | I/O % | Invol. Switches | Worst Syscall | Diagnosis |"
+        )
+        lines.append(
+            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |"
+        )
+        for r in lat_runs:
+            worst_str = (
+                f"`{r.worst_syscall_name}` ({r.worst_syscall_us:,} us)"
+                if r.worst_syscall_us > 0
+                else "—"
+            )
+            lines.append(
+                f"| {r.workload} | {r.ipc} | {r.role} | "
+                f"{r.avg_p50_us:,.1f} | {r.avg_p99_us:,.1f} | {r.avg_p999_us:,.1f} | "
+                f"{r.avg_futex_pct:.1f}% | {r.avg_wait_pct:.1f}% | {r.avg_io_pct:.1f}% | "
+                f"{r.total_involuntary_switches:,} | {worst_str} | `{r.primary_diagnosis}` |"
+            )
+        lines.append("")
+        section_num += 1
+
     extra_keys = sorted({k for r in runs for k in r.extra_metrics})
     if extra_keys:
         lines.append(f"## {section_num}. Bonus Metrics Summary (mean / max)")
