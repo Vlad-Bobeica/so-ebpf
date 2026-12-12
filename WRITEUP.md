@@ -1,9 +1,18 @@
-# Observer
+# Test Environment
+* OS: Fedora KDE (Linux `<uname -r>`)
+* CPU: `<CPU model>` (`<nproc>` cores)
+* Storage: `<NVMe / SSD>`
 
-## ./observer/observer.h
+---
+
+# Implementation Overview
+
+## Observer
+
+### ./observer/observer.h
 * shared definitions between kernel and user space: `MAX_TARGETS` (maximum simultaneously watched PIDs), histogram bucket counts, and `struct syscall_stats`
 
-## ./observer/observer.bpf.c
+### ./observer/observer.bpf.c
 * kernel-side half that attaches functions to 3 tracepoints, checks watched processes in `target_slots` (`tgid -> slot`), and writes to `syscall_start` and multi-slot `stats` maps
 * execution flow:
 	- `on_sys_enter` runs when a thread makes a syscall : if its `tgid` exists in `target_slots`, it saves the timestamp of entry in `syscall_start` or increments `start_failures` in that target's `stats` slot on error
@@ -11,43 +20,145 @@
 	- `on_thread_exit` runs when a thread stops : if it belongs to any watched `tgid`, it cleans up any possible orphaned `syscall_start` entries - these can happen if a thread is killed before the syscall it made gets to finish (for example `exit_group` which never returns to user space)
 * data:
 	- Core data:
-		- histogram of duration calculated using as difference between exit and entry timestamps
-		- counters for different kinds of errors
+		- histogram of duration calculated as the difference between exit and entry timestamps (`<10us`, `<100us`, `<1ms`, `<10ms`, `>=10ms`)
+		- counters for syscall errors, unmatched exits, and start failures
 	- I/O data:
-		- counters for number of read/written bytes, number of read/write operations, and erorrs
-		- histogram of duration only for the I/O syscalls
+		- counters for number of read/written bytes, number of read/write operations, and I/O errors
+		- histogram of duration only for I/O syscalls
 
-## ./observer/main.c
+### ./observer/main.c
 * user-space half that loads and attaches the kernel-side eBPF program, registers `1 .. MAX_TARGETS` target PIDs in `target_slots` before attaching, and once per second reads each target's slot from `stats`, converts cumulative counters into per-interval deltas, and emits one JSON line per watched PID
 * execution flow:
 	- `parse_targets` validates `1 .. MAX_TARGETS` CLI PIDs and rejects duplicates
-	- `stats_sub` subtracts every field of src from the corresponding field of dst, mirroring stats_add
+	- `stats_sub` subtracts every field of `src` from the corresponding field of `dst`, mirroring `stats_add`
 	- `read_totals` reads a given target `slot` from the per-CPU `stats` map, then loops over every CPU and sums them via `stats_add` into a single total
 	- sampling loop keeps `prev[slot]` per watched process and prints all watched PIDs with the same 1-second tick timestamp
 
-# Reports
+### ./observer/BUILD.bazel
+* generates `vmlinux.h` via `bpftool btf dump`, compiles `observer.bpf.c` with `clang -g -O2 -target bpf -fms-extensions` (preserving unnamed embedded structs in modern kernel BTF), generates `observer.skel.h`, and links `main.c` with `-lbpf`
 
-## ./reports/lib/loader.py
-* loads outputs of the ebpf scans (found in `./results`) into the python scripts
-* uses a RunData class that should always contain the same information as what is given by ebpf
+## Reports
 
-## ./reports/lib/charts.py
-* generates charts based onf RunData loaded classes and plots them with matplotlib
+### ./reports/lib/loader.py
+* loads outputs of the eBPF scans (found in `./results`) into the Python scripts
+* uses a `RunData` dataclass covering core syscall metrics, first-class I/O metrics, and auto-detected extra numeric fields
 
-## ./reports/lib/markdown.py
-* generates a summary.md file that groups all data and generated charts nicely
+### ./reports/lib/charts.py
+* generates comparison charts from `RunData` with `matplotlib`: IPC syscall totals/rates, duration histogram overviews and per-workload histograms, syscalls over time, and dedicated I/O charts (`io_bytes`, `io_ops`, `io_histogram_overview`)
 
-## ./reports/generate.py
-* main python script that coordinates the reports part of the program
+### ./reports/lib/markdown.py
+* generates `reports/out/summary.md` grouping syscall tables, I/O tables, and embedded charts
 
-## ./reports/run.sh
-* generates python environment with required libs if absent
-* allows running of the python script without needing to have the python environment manually loaded
+### ./reports/generate.py
+* main Python CLI script coordinating loading, plotting (`--log-scale`, `--format`, workload/IPC/role filters), and Markdown summary generation
+
+### ./reports/run.sh
+* creates the Python environment (`reports/env`) and installs required libs if absent
 * supports `--benchmark`, `--stress` (runs under `stress-ng --cpu 0`), and `--benchmark-all` to automate data collection before plotting
 * supports `--all-roles`, attaching a single multi-PID `observer` instance to both `consumer` and `producer` in the same run and splitting the output by `pid` into separate result files
 
-# Root
+## Root
 
-## ./clean.sh
-* cleans outputs generated by the program in order to prepare for git commits
-* permits `--dry-run` flag that just shows what would be deleted if ran
+### ./clean.sh
+* cleans outputs generated by the program (`results/`, `reports/out/`, `updates.log`, `__pycache__`) in order to prepare for clean runs or git commits
+* permits `--dry-run` flag that shows what would be deleted without removing anything, plus `--env`, `--bazel`, and `--all`
+
+---
+
+# Analysis
+
+## Summary Table
+*Paste the generated tables from `reports/out/summary.md` here:*
+
+| Workload | IPC | Role | Samples (s) | Total Syscalls | Avg/s | Peak/s | Errors |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| market-data | shm / unix / net | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+| cpu-intensive | shm | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+| cpu-intensive | unix | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+| cpu-intensive | net | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+| io-intensive | shm | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+| io-intensive | unix | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+| io-intensive | net | consumer | `<N>` | `<TOTAL>` | `<AVG>` | `<PEAK>` | `<ERR>` |
+
+## 1. Which IPC mechanism makes the most system calls? Why?
+* **Result**:
+	- `cpu-intensive` (consumer): `net` = `<N>` (`<AVG>`/s), `unix` = `<N>` (`<AVG>`/s), `shm` = `<N>` (`<AVG>`/s)
+	- `io-intensive` (consumer): `net` = `<N>` (`<AVG>`/s), `unix` = `<N>` (`<AVG>`/s), `shm` = `<N>` (`<AVG>`/s)
+	- `<1-2 sentence conclusion naming the highest-syscall IPC in your runs>`
+* **Why**:
+	- `net` (TCP loopback) and `unix` (AF_UNIX stream) require explicit syscalls (`send`/`recv` or `writev`/`readv`) to copy each message or batch across the user/kernel boundary
+	- `net` additionally traverses the full TCP/IP loopback stack, whereas `unix` copies directly between local kernel socket buffers
+	- `shm` transfers data directly in mapped user-space memory and only enters the kernel on synchronization contention (`futex`)
+
+![IPC syscalls comparison (consumer)](reports/out/ipc_syscalls_consumer.png)
+![IPC syscalls comparison (producer)](reports/out/ipc_syscalls_producer.png)
+
+## 2. Why does the `shm` variant behave differently from the socket ones?
+* **Shared memory architecture**:
+	- `shm` maps a shared memory region (`mmap` with `MAP_SHARED`) into both processes' address spaces, so reading and writing packets are ordinary user-space memory accesses rather than syscalls
+	- in `market-data/shm` and `io-intensive/shm`, synchronization uses a `PTHREAD_PROCESS_SHARED` mutex + condition variable (kernel `futex` calls happen only when a thread blocks on an empty/full ring buffer or wakes the peer)
+	- in `cpu-intensive/shm`, the consumer spin-polls under a mutex without a condition variable, so once running it spends almost all its time in user-space Collatz computation with minimal syscalls
+* **Observed effect**:
+	- `<describe exact difference seen in your shm vs unix/net numbers and time-series>`
+	- note on `market-data`: because `market-data/updates.txt` only has 100 updates, the process finishes in a few milliseconds — often before `observer` finishes loading/attaching its eBPF programs in `run.sh`, which can yield `0` captured syscalls
+
+![Syscalls over time — cpu-intensive (consumer)](reports/out/timeseries_cpu-intensive_consumer.png)
+![Syscalls over time — io-intensive (consumer)](reports/out/timeseries_io-intensive_consumer.png)
+
+## 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
+* **Observed distribution**:
+	- `cpu-intensive` (consumer): `<% <10us>`, `<% <100us>`, `<% <1ms>`, `<% <10ms>`, `<% >=10ms>`
+	- `io-intensive` (consumer): `<% <10us>`, `<% <100us>`, `<% <1ms>`, `<% <10ms>`, `<% >=10ms>`
+* **Why**:
+	- `cpu-intensive` spends most of its lifetime in user-space Collatz loops; its occasional IPC syscalls mostly complete quickly (`<10us` / `<100us`) unless blocking waiting for the peer
+	- `io-intensive` writes every single update to `updates.log` and calls `fsync()` on every update (`SYNC_INTERVAL = 1`), forcing durable storage flushes that shift a large fraction of syscalls into `<100us`, `<1ms`, `<10ms`, and `>=10ms`
+
+![Syscall duration distribution overview (consumer)](reports/out/histogram_overview_consumer.png)
+![cpu-intensive duration histogram (consumer)](reports/out/histogram_cpu-intensive_consumer.png)
+![io-intensive duration histogram (consumer)](reports/out/histogram_io-intensive_consumer.png)
+
+---
+
+# Bonus Features
+
+## 1. I/O Activity Metrics
+* **What it does**: tracks per-process `read_bytes`, `write_bytes`, `read_operations`, `write_operations`, `io_errors`, and `io_duration_histogram_us` alongside core syscall stats
+* **How it was measured**: `classify_io_syscall()` in `observer/observer.bpf.c` inspects `ctx->id` on `raw_syscalls/sys_exit` for read/write/fsync syscall families, counts bytes from successful return values (`ctx->ret >= 0`), and buckets I/O durations in `io_duration_hist`
+* **Example output** (*paste 1–2 real JSON lines from `results/io-intensive-net-consumer.json`*):
+```json
+<PASTE REAL JSON LINE HERE>
+```
+* **What it shows**:
+	- `<describe read/write bytes and ops across shm, unix, and net, and how io_duration_histogram_us isolates fsync/write latency>`
+
+![I/O bytes comparison (consumer)](reports/out/io_bytes_consumer.png)
+![I/O operations comparison (consumer)](reports/out/io_ops_consumer.png)
+![I/O duration distribution overview (consumer)](reports/out/io_histogram_overview_consumer.png)
+
+## 2. Multi-Process Observation
+* **What it does**: extends `observer` to monitor `1 .. MAX_TARGETS` (16) PIDs simultaneously in a single eBPF program (`sudo ./bazel-bin/observer/observer <PID1> [PID2 ...]`) while staying backwards-compatible with single-PID `./run.sh`
+* **How it was measured**: `target_slots` (`BPF_MAP_TYPE_HASH`, `tgid -> slot`) maps each watched process to its own entry in the `MAX_TARGETS`-entry `PERCPU_ARRAY` `stats`; `reports/run.sh --all-roles` attaches one `observer` to both `consumer` and `producer` during the same run and demultiplexes the JSONL stream by `"pid"`
+* **Example output** (*paste 2 real JSON lines from the same `timestamp`: one consumer, one producer*):
+```json
+<PASTE CONSUMER JSON LINE HERE>
+<PASTE PRODUCER JSON LINE HERE>
+```
+* **What it shows**:
+	- direct correlation of producer and consumer behavior during the exact same execution window (`<note what differs between producer and consumer in your run>`)
+	- halves `--all-roles` benchmark time and avoids running two BPF tracepoint programs per kernel syscall
+
+## 3. Visual Reporting & Automation Tooling (`reports/` + `clean.sh`)
+* **What it does**: automates environment setup (`reports/env`), benchmark execution (`--benchmark`, `--stress`, `--benchmark-all`, `--all-roles`), chart generation (`reports/generate.py` with `--log-scale`), Markdown table summaries (`reports/out/summary.md`), and workspace cleanup (`clean.sh`)
+* **How it was measured**: reads `results/<workload>-<ipc>-<role>.json` JSONL files produced by `observer`, computes per-run totals, rates, and normalized latency distributions, and renders 200 DPI PNG/SVG figures
+* **What it shows**: provides reproducible side-by-side comparisons across workloads, IPC mechanisms, roles, and stress conditions (embedded throughout this report)
+
+## 4. Extra CPU Load Scenario (`stress-ng --cpu 0`)
+* **What it does**: runs `cpu-intensive` and `io-intensive` under full CPU saturation (`stress-ng --cpu 0`) via `./reports/run.sh --benchmark-all --all-roles --log-scale` and saves outputs as `results/stress-<workload>-<ipc>-<role>.json` without overwriting baselines
+* **How it was measured**: `reports/run.sh` starts `stress-ng --cpu 0` in the background (with an `EXIT` trap for clean teardown), runs each workload/IPC pair, and plots `stress-*` alongside baseline runs
+* **Example output** (*paste 1 baseline vs 1 stressed JSON line or table rows from `reports/out/summary.md`*):
+```json
+<PASTE BASELINE JSON LINE HERE>
+<PASTE STRESSED JSON LINE HERE>
+```
+* **What it shows**:
+	- `<describe throughput drop (avg syscalls/s), longer run duration, and right-shift in syscall duration buckets under CPU contention>`
