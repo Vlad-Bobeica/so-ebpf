@@ -13,11 +13,12 @@
 * shared definitions between kernel and user space: `MAX_TARGETS` (maximum simultaneously watched PIDs), histogram bucket counts, and `struct syscall_stats`
 
 ### ./observer/observer.bpf.c
-* kernel-side half that attaches functions to 3 tracepoints, checks watched processes in `target_slots` (`tgid -> slot`), and writes to `syscall_start` and multi-slot `stats` maps
+* kernel-side half that attaches functions to 4 tracepoints, checks watched processes in `target_slots` (`tgid -> slot`), and writes to `syscall_start`, multi-slot `stats`, and per-target `worst_syscall` maps
 * execution flow:
 	- `on_sys_enter` runs when a thread makes a syscall : if its `tgid` exists in `target_slots`, it saves the timestamp of entry in `syscall_start` or increments `start_failures` in that target's `stats` slot on error
-	- `on_sys_exit` runs when a syscall returns : if the thread belongs to a watched `tgid`, it logs data in that process's `stats` slot
+	- `on_sys_exit` runs when a syscall returns : if the thread belongs to a watched `tgid`, it logs core stats, I/O stats, per-category time budgets, and updates that target's `worst_syscall` outlier
 	- `on_thread_exit` runs when a thread stops : if it belongs to any watched `tgid`, it cleans up any possible orphaned `syscall_start` entries - these can happen if a thread is killed before the syscall it made gets to finish (for example `exit_group` which never returns to user space)
+	- `on_sched_switch` runs on context switches : if a watched thread is preempted while still runnable (`prev_state == 0`), it increments `involuntary_switches` in that target's `stats` slot
 * data:
 	- Core data:
 		- histogram of duration calculated as the difference between exit and entry timestamps (`<10us`, `<100us`, `<1ms`, `<10ms`, `>=10ms`)
@@ -32,27 +33,32 @@
 		- worst syscall per interval for determining which call is the tail
 
 ### ./observer/main.c
-* user-space half that loads and attaches the kernel-side eBPF program, registers `1 .. MAX_TARGETS` target PIDs in `target_slots` before attaching, and once per second reads each target's slot from `stats`, converts cumulative counters into per-interval deltas, and emits one JSON line per watched PID
+* user-space half that loads and attaches the kernel-side eBPF program, registers `1 .. MAX_TARGETS` target PIDs in `target_slots` before attaching, and once per second reads each target's slot from `stats` and `worst_syscall`, converts cumulative counters into per-interval deltas, and emits one JSON line per watched PID
 * execution flow:
 	- `parse_targets` validates `1 .. MAX_TARGETS` CLI PIDs and rejects duplicates
 	- `stats_sub` subtracts every field of `src` from the corresponding field of `dst`, mirroring `stats_add`
 	- `read_totals` reads a given target `slot` from the per-CPU `stats` map, then loops over every CPU and sums them via `stats_add` into a single total
+	- `read_and_reset_outlier` reads and zeroes each target's `worst_syscall` slot for the next interval
+	- `percentile_us` linearly interpolates `p50`, `p99`, and `p99.9` from the duration histogram; `syscall_name` resolves common syscall numbers; `diagnose` classifies each interval (`none`, `io_bound`, `futex_contended`, `futex_with_preemption`, `blocked_in_wait`)
 	- sampling loop keeps `prev[slot]` per watched process and prints all watched PIDs with the same 1-second tick timestamp
 
 ### ./observer/BUILD.bazel
-* generates `vmlinux.h` via `bpftool btf dump`, compiles `observer.bpf.c` with `clang -g -O2 -target bpf -fms-extensions` (preserving unnamed embedded structs in modern kernel BTF), generates `observer.skel.h`, and links `main.c` with `-lbpf`
+* generates `vmlinux.h` via `bpftool btf dump`, compiles `observer.bpf.c` with `clang -g -O2 -target bpf -fms-extensions -Wno-microsoft-anon-tag` (preserving unnamed embedded structs in modern kernel BTF without extension warnings), generates `observer.skel.h`, and links `main.c` with `-lbpf`
 
 ## Reports
 
+### ./reports/lib/app_latency.py
+* parses `[latency: N ns]` lines from `io-intensive`'s `updates.log` into compact `results/app_latency-<workload>-<ipc>.json` summaries (`count`, `mean_us`, `p50_us`, `p95_us`, `p99_us`, `max_us`)
+
 ### ./reports/lib/loader.py
-* loads outputs of the eBPF scans (found in `./results`) into the Python scripts
-* uses a `RunData` dataclass covering core syscall metrics, first-class I/O metrics, and auto-detected extra numeric fields
+* loads outputs of the eBPF scans (found in `./results`) into the Python scripts and attaches matching `app_latency` summaries onto `consumer` runs
+* uses a `RunData` dataclass covering core syscall metrics, first-class I/O metrics, latency/time-budget/diagnosis metrics, app latency, and auto-detected extra numeric fields
 
 ### ./reports/lib/charts.py
-* generates comparison charts from `RunData` with `matplotlib`: IPC syscall totals/rates, duration histogram overviews and per-workload histograms, syscalls over time, and dedicated I/O charts (`io_bytes`, `io_ops`, `io_histogram_overview`)
+* generates comparison charts from `RunData` with `matplotlib`: IPC syscall totals/rates, duration histograms, syscalls over time, I/O charts (`io_bytes`, `io_ops`, `io_histogram_overview`), latency/time-budget/outlier charts (`latency_percentiles`, `time_budget`, `preemption_and_outliers`), `app_vs_kernel_latency`, and `baseline_vs_stress`
 
 ### ./reports/lib/markdown.py
-* generates `reports/out/summary.md` grouping syscall tables, I/O tables, and embedded charts
+* generates `reports/out/summary.md` grouping syscall tables, I/O tables, latency/diagnosis tables, app-vs-kernel correlation, baseline-vs-stress impact, and embedded charts
 
 ### ./reports/generate.py
 * main Python CLI script coordinating loading, plotting (`--log-scale`, `--format`, workload/IPC/role filters), and Markdown summary generation
@@ -62,7 +68,7 @@
 
 ### ./reports/run.sh
 * creates the Python environment (`reports/env`) and installs required libs if absent
-* supports `--benchmark`, `--stress` (runs under `stress-ng --cpu 0`), and `--benchmark-all` to automate data collection before plotting
+* supports `--benchmark`, `--stress` (runs under `stress-ng --cpu 0`), and `--benchmark-all` (including `io-intensive/net-sock-iovec` as `iovec` and automatic `updates.log` latency extraction)
 * supports `--all-roles`, attaching a single multi-PID `observer` instance to both `consumer` and `producer` in the same run and splitting the output by `pid` into separate result files
 * supports `--compare-tools` (runs `compare_tools.py`) and `--run-all` (single command that cleans, runs all baseline + stressed benchmarks for both roles, runs the `strace -c` overhead comparison, and generates all plots and Markdown summaries)
 
@@ -170,7 +176,9 @@
 <PASTE STRESSED JSON LINE HERE>
 ```
 * **What it shows**:
-	- `<describe throughput drop (avg syscalls/s), longer run duration, and right-shift in syscall duration buckets under CPU contention>`
+	- `<describe throughput drop (avg syscalls/s), longer run duration, jump in involuntary context switches, and right-shift in p99 latency under CPU contention>`
+
+![Baseline vs. Stress impact (consumer)](reports/out/baseline_vs_stress_consumer.png)
 
 ## 5. Observer Overhead & `strace -c` Comparison
 * **What it does**: measures the runtime overhead of our eBPF `observer` relative to an unobserved baseline and compares both overhead and total syscall counts against `strace -c`
@@ -188,3 +196,41 @@
 
 ![Tracer overhead comparison](reports/out/tool_overhead_comparison.png)
 ![Syscall count cross-validation](reports/out/tool_syscall_validation.png)
+
+## 6. Latency Percentiles, Time Budgets, Preemption & Automatic Diagnosis
+* **What it does**: extends `observer` with interpolated `p50_us`/`p99_us`/`p999_us` latency percentiles, per-category syscall time budgets (`time_in_futex_pct`, `time_in_wait_pct`, `time_in_io_pct`), `involuntary_switches` via `sched_switch`, per-interval `worst_syscall` outlier tracking, and an automatic `diagnosis` label (`io_bound`, `futex_contended`, `futex_with_preemption`, `blocked_in_wait`, `none`)
+* **How it was measured**: accumulated per-category nanosecond durations and `worst_syscall` in `on_sys_exit`, counted involuntary preemptions (`prev_state == 0`) in `on_sched_switch`, and computed percentiles/percentages/diagnosis in `observer/main.c`
+* **Example output** (*paste the Latency Percentiles, Time Budget & Diagnosis table from `reports/out/summary.md`*):
+
+| Workload | IPC | Role | p50 (us) | p99 (us) | p99.9 (us) | Futex % | Wait % | I/O % | Invol. Switches | Worst Syscall | Diagnosis |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
+| cpu-intensive | shm / unix / net | consumer | `<P50>` | `<P99>` | `<P999>` | `<%>` | `<%>` | `<%>` | `<N>` | `<NAME> (<US> us)` | `<DIAG>` |
+| io-intensive | shm / unix / net / iovec | consumer | `<P50>` | `<P99>` | `<P999>` | `<%>` | `<%>` | `<%>` | `<N>` | `<NAME> (<US> us)` | `<DIAG>` |
+
+* **What it shows**:
+	- `<highlight which workloads diagnose as io_bound vs futex_contended/futex_with_preemption, what the worst outlier syscall is, and how stress-ng drives involuntary switches up>`
+
+![Syscall latency percentiles (consumer)](reports/out/latency_percentiles_consumer.png)
+![Syscall time budget & diagnosis (consumer)](reports/out/time_budget_consumer.png)
+![Involuntary context switches & worst syscall outlier (consumer)](reports/out/preemption_and_outliers_consumer.png)
+
+## 7. Application-Level Latency Correlation (`updates.log`)
+* **What it does**: parses per-message end-to-end latencies (`[latency: N ns]`) logged by `io-intensive` consumers to `updates.log` and correlates application `p50`/`p95`/`p99` against kernel syscall `p99` and I/O time
+* **How it was measured**: after each `io-intensive` run, `reports/run.sh` invokes `reports/lib/app_latency.py` to summarize `updates.log` into `results/app_latency-<workload>-<ipc>.json`; `reports/generate.py` joins it with the matching eBPF consumer run
+* **Example output** (*paste the Application vs. Kernel Latency Correlation table from `reports/out/summary.md`*):
+
+| Workload | IPC | Messages | App p50 (us) | App p95 (us) | App p99 (us) | App Max (us) | Kernel p99 (us) | Kernel I/O % | Diagnosis |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| io-intensive | shm / unix / net / iovec | `<10,000>` | `<US>` | `<US>` | `<US>` | `<US>` | `<US>` | `<%>` | `<DIAG>` |
+
+* **What it shows**:
+	- `<explain how kernel fsync/I/O tail latency directly drives end-to-end market-data message latency, and how stress-ng shifts both>`
+
+![Application vs. kernel latency correlation](reports/out/app_vs_kernel_latency.png)
+
+## 8. Batched Vector I/O (`io-intensive/net-sock-iovec`)
+* **What it does**: benchmarks the 64-packet batched `writev`/`readv` TCP variant (`net-iovec-{producer,consumer}`) alongside single-packet `net` (`send`/`recv`), `unix`, and `shm`
+* **How it was measured**: wired into `reports/run.sh` as IPC `iovec` (for both baseline and `stress-io-intensive`), producing `results/io-intensive-iovec-*.json` and `results/app_latency-io-intensive-iovec.json`
+* **Example output**: see `iovec` rows in the Syscall Activity, I/O Activity, and Application vs. Kernel Latency tables above
+* **What it shows**:
+	- `<compare net vs iovec syscall counts, read/write ops, and whether batching socket reads/writes improves end-to-end latency while per-message fsync remains the bottleneck>`
