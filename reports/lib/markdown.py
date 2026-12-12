@@ -5,6 +5,15 @@ from pathlib import Path
 from .loader import BUCKET_LABELS, RunData
 
 
+def _fmt_bytes(val: int) -> str:
+    v = float(val)
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(v) < 1024.0 or unit == "GB":
+            return f"{int(v):,} {unit}" if unit == "B" else f"{v:,.1f} {unit}"
+        v /= 1024.0
+    return f"{v:,.1f} GB"
+
+
 def write_markdown_summary(
     runs: list[RunData],
     charts: list[Path],
@@ -41,6 +50,35 @@ def write_markdown_summary(
     lines.append("")
 
     section_num = 3
+    io_runs = [r for r in runs if r.has_io_stats]
+    if io_runs:
+        lines.append(f"## {section_num}. I/O Activity Summary")
+        lines.append("")
+        lines.append(
+            "| Workload | IPC | Role | Read Bytes | Write Bytes | Read Ops | Write Ops | I/O Errors |"
+        )
+        lines.append(
+            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |"
+        )
+        for r in io_runs:
+            lines.append(
+                f"| {r.workload} | {r.ipc} | {r.role} | "
+                f"{_fmt_bytes(r.total_read_bytes)} | {_fmt_bytes(r.total_write_bytes)} | "
+                f"{r.total_read_ops:,} | {r.total_write_ops:,} | {r.total_io_errors:,} |"
+            )
+        lines.append("")
+        section_num += 1
+
+        lines.append(f"## {section_num}. I/O Duration Distribution (%)")
+        lines.append("")
+        lines.append(f"| Workload | IPC | Role | {header_buckets} |")
+        lines.append(f"| :--- | :--- | :--- | {sep_buckets} |")
+        for r in io_runs:
+            pcts = " | ".join(f"{p:.1f}%" for p in r.io_histogram_pct)
+            lines.append(f"| {r.workload} | {r.ipc} | {r.role} | {pcts} |")
+        lines.append("")
+        section_num += 1
+
     extra_keys = sorted({k for r in runs for k in r.extra_metrics})
     if extra_keys:
         lines.append(f"## {section_num}. Bonus Metrics Summary (mean / max)")

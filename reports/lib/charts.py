@@ -46,6 +46,16 @@ def _fmt_compact(val: float) -> str:
     return f"{val:.1f}"
 
 
+def _fmt_bytes(val: float) -> str:
+    abs_v = abs(val)
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs_v < 1024.0 or unit == "GB":
+            return f"{int(val)}{unit}" if unit == "B" else f"{val:.1f}{unit}"
+        val /= 1024.0
+        abs_v /= 1024.0
+    return f"{val:.1f}GB"
+
+
 def _apply_y_scale(ax: plt.Axes, values: list[float], log_scale: bool) -> None:
     max_v = max(values, default=0)
     if log_scale and max_v > 0:
@@ -280,6 +290,137 @@ def plot_timeseries(
     return generated
 
 
+def _plot_paired_ipc_bars(
+    runs: list[RunData],
+    role: str,
+    out_path: Path,
+    left_title: str,
+    left_ylabel: str,
+    left_getter,
+    right_title: str,
+    right_ylabel: str,
+    right_getter,
+    formatter,
+    log_scale: bool,
+) -> Path | None:
+    role_runs = [r for r in runs if r.role == role and r.has_io_stats]
+    if not role_runs:
+        return None
+
+    workloads = _ordered({r.workload for r in role_runs}, WORKLOAD_ORDER)
+    ipcs = _ordered({r.ipc for r in role_runs}, IPC_ORDER)
+    lookup = {(r.workload, r.ipc): r for r in role_runs}
+
+    x = np.arange(len(workloads))
+    width = 0.72 / max(len(ipcs), 1)
+    fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(14, 5.4))
+    all_l: list[float] = []
+    all_r: list[float] = []
+
+    for idx, ipc in enumerate(ipcs):
+        offset = (idx - (len(ipcs) - 1) / 2) * width
+        color = IPC_COLORS.get(ipc, None)
+        l_vals = [left_getter(lookup[(w, ipc)]) if (w, ipc) in lookup else 0 for w in workloads]
+        r_vals = [right_getter(lookup[(w, ipc)]) if (w, ipc) in lookup else 0 for w in workloads]
+        all_l.extend(l_vals)
+        all_r.extend(r_vals)
+
+        b_l = ax_l.bar(x + offset, l_vals, width, label=ipc, color=color)
+        b_r = ax_r.bar(x + offset, r_vals, width, label=ipc, color=color)
+        ax_l.bar_label(b_l, labels=[formatter(v) for v in l_vals], padding=4, fontsize=8, rotation=35)
+        ax_r.bar_label(b_r, labels=[formatter(v) for v in r_vals], padding=4, fontsize=8, rotation=35)
+
+    scale_suffix = " [log]" if log_scale else ""
+    for ax, title, ylabel, vals in [
+        (ax_l, f"{left_title} ({role}){scale_suffix}", left_ylabel, all_l),
+        (ax_r, f"{right_title} ({role}){scale_suffix}", right_ylabel, all_r),
+    ]:
+        ax.set_title(title)
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(x, workloads)
+        _apply_y_scale(ax, vals, log_scale)
+        ax.grid(axis="y", linestyle="--", alpha=0.4)
+
+    handles, labels = ax_l.get_legend_handles_labels()
+    fig.legend(handles, labels, title="IPC", loc="upper center", ncol=len(ipcs), bbox_to_anchor=(0.5, 0.99))
+    return _save(fig, out_path, rect=(0.0, 0.0, 1.0, 0.87))
+
+
+def plot_io_charts(
+    runs: list[RunData],
+    role: str,
+    out_dir: Path,
+    fmt: str,
+    log_scale: bool = False,
+) -> list[Path]:
+    role_runs = [r for r in runs if r.role == role and r.has_io_stats]
+    if not role_runs:
+        return []
+
+    generated: list[Path] = []
+    for maybe in [
+        _plot_paired_ipc_bars(
+            runs,
+            role,
+            out_dir / f"io_bytes_{role}.{fmt}",
+            "Total Read Bytes by IPC",
+            "Bytes Read",
+            lambda r: r.total_read_bytes,
+            "Total Write Bytes by IPC",
+            "Bytes Written",
+            lambda r: r.total_write_bytes,
+            _fmt_bytes,
+            log_scale,
+        ),
+        _plot_paired_ipc_bars(
+            runs,
+            role,
+            out_dir / f"io_ops_{role}.{fmt}",
+            "Total Read Operations by IPC",
+            "Read Ops",
+            lambda r: r.total_read_ops,
+            "Total Write Operations by IPC",
+            "Write Ops",
+            lambda r: r.total_write_ops,
+            _fmt_compact,
+            log_scale,
+        ),
+    ]:
+        if maybe is not None:
+            generated.append(maybe)
+
+    # 100% stacked horizontal I/O duration histogram overview
+    labels = [f"{r.workload}\n({r.ipc})" for r in role_runs]
+    y = np.arange(len(role_runs))
+    fig, ax = plt.subplots(figsize=(10, max(3.5, 0.65 * len(role_runs) + 1.5)))
+    left = np.zeros(len(role_runs))
+    for b_idx, b_label in enumerate(BUCKET_LABELS):
+        vals = np.array([r.io_histogram_pct[b_idx] for r in role_runs])
+        ax.barh(y, vals, left=left, label=b_label, color=BUCKET_COLORS[b_idx])
+        left += vals
+    for row_idx, r in enumerate(role_runs):
+        if sum(r.io_histogram_totals) == 0:
+            ax.text(
+                2.0,
+                row_idx,
+                "no I/O syscalls captured",
+                va="center",
+                fontsize=8,
+                style="italic",
+                color="#666666",
+            )
+    ax.set_yticks(y, labels)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 100)
+    ax.set_xlabel("Percentage of Completed I/O Syscalls (%)")
+    ax.set_title(f"I/O Syscall Duration Distribution Across Workloads & IPC ({role})")
+    ax.grid(axis="x", linestyle="--", alpha=0.4)
+    ax.legend(title="Duration Bucket", bbox_to_anchor=(1.02, 1), loc="upper left")
+    generated.append(_save(fig, out_dir / f"io_histogram_overview_{role}.{fmt}"))
+
+    return generated
+
+
 def plot_bonus_metrics(runs: list[RunData], role: str, out_dir: Path, fmt: str) -> list[Path]:
     role_runs = [r for r in runs if r.role == role]
     metric_names = sorted({k for r in role_runs for k in r.extra_metrics})
@@ -336,5 +477,6 @@ def generate_all_charts(
                 generated.append(maybe)
         generated.extend(plot_workload_histograms(runs, role, out_dir, fmt))
         generated.extend(plot_timeseries(runs, role, out_dir, fmt, log_scale=log_scale))
+        generated.extend(plot_io_charts(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_bonus_metrics(runs, role, out_dir, fmt))
     return generated
