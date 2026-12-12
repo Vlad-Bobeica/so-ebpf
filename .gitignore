@@ -1,4 +1,7 @@
 bazel-*
 llm
-results
 MODULE.bazel.lock
+reports/env
+__pycache__
+*.py[cod]
+updates.log
