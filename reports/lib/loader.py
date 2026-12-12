@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .app_latency import load_app_latencies
+
 BUCKET_LABELS = ["<10us", "<100us", "<1ms", "<10ms", ">=10ms"]
 BASE_FIELDS = {
     "timestamp",
@@ -36,7 +38,7 @@ LATENCY_FIELDS = {
     "diagnosis",
 }
 KNOWN_FIELDS = BASE_FIELDS | IO_FIELDS | LATENCY_FIELDS
-IPC_ORDER = ["shm", "unix", "net"]
+IPC_ORDER = ["shm", "unix", "net", "iovec"]
 WORKLOAD_ORDER = ["market-data", "cpu-intensive", "io-intensive"]
 
 
@@ -84,6 +86,7 @@ class RunData:
     worst_syscall_us: int = 0
     worst_syscall_ret: int = 0
     primary_diagnosis: str = "none"
+    app_latency: dict[str, Any] | None = None
     extra_metrics: dict[str, list[float]] = field(default_factory=dict)
 
     @property
@@ -105,7 +108,7 @@ def parse_filename(path: Path) -> tuple[str, str, str] | None:
 
 
 def load_run(path: Path) -> RunData | None:
-    if path.name == "tool_comparison.json":
+    if path.name == "tool_comparison.json" or path.name.startswith("app_latency-"):
         return None
     parsed = parse_filename(path)
     if parsed is None:
@@ -305,4 +308,8 @@ def load_all_runs(
             continue
         runs.append(run)
     runs.sort(key=_sort_key)
+    app_lat = load_app_latencies(input_dir)
+    for r in runs:
+        if r.role == "consumer":
+            r.app_latency = app_lat.get((r.workload, r.ipc))
     return runs

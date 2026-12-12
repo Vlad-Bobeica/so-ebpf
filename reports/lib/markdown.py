@@ -104,6 +104,28 @@ def write_markdown_summary(
         lines.append("")
         section_num += 1
 
+    app_runs = [r for r in runs if r.role == "consumer" and r.app_latency]
+    if app_runs:
+        lines.append(f"## {section_num}. Application vs. Kernel Latency Correlation")
+        lines.append("")
+        lines.append(
+            "| Workload | IPC | Messages | App p50 (us) | App p95 (us) | App p99 (us) | App Max (us) | Kernel p99 (us) | Kernel I/O % | Diagnosis |"
+        )
+        lines.append(
+            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |"
+        )
+        for r in app_runs:
+            al = r.app_latency
+            assert al is not None
+            lines.append(
+                f"| {r.workload} | {r.ipc} | {int(al['count']):,} | "
+                f"{float(al['p50_us']):,.1f} | {float(al['p95_us']):,.1f} | "
+                f"{float(al['p99_us']):,.1f} | {float(al['max_us']):,.1f} | "
+                f"{r.avg_p99_us:,.1f} | {r.avg_io_pct:.1f}% | `{r.primary_diagnosis}` |"
+            )
+        lines.append("")
+        section_num += 1
+
     extra_keys = sorted({k for r in runs for k in r.extra_metrics})
     if extra_keys:
         lines.append(f"## {section_num}. Bonus Metrics Summary (mean / max)")

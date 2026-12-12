@@ -97,7 +97,7 @@ run_one_pair() {
 	local out_workload="$1"
 	local workload="$2"
 	local ipc="$3"
-	local prefix dir bin out_dir producer consumer obs c_out p_out
+	local prefix dir bin prod_bin cons_bin out_dir producer consumer obs c_out p_out
 
 	case "$workload" in
 	market-data) prefix=md ;;
@@ -109,20 +109,28 @@ run_one_pair() {
 	shm) dir=shm ;;
 	unix) dir=unix-sock ;;
 	net) dir=net-sock ;;
+	iovec) dir=net-sock-iovec ;;
 	esac
 
 	bin="$repo_root/bazel-bin"
+	if [ "$workload" = "io-intensive" ] && [ "$ipc" = "iovec" ]; then
+		prod_bin="$bin/io-intensive/net-iovec-producer"
+		cons_bin="$bin/io-intensive/net-iovec-consumer"
+	else
+		prod_bin="$bin/$workload/$prefix-$ipc-producer"
+		cons_bin="$bin/$workload/$prefix-$ipc-consumer"
+	fi
 	out_dir="$repo_root/results"
 	mkdir -p "$out_dir"
 
 	pushd "$repo_root/$workload/$dir" >/dev/null
 
-	"$bin/$workload/$prefix-$ipc-producer" >/dev/null &
+	"$prod_bin" >/dev/null &
 	producer=$!
 	active_pids=("$producer")
 	sleep 0.5
 
-	"$bin/$workload/$prefix-$ipc-consumer" >/dev/null &
+	"$cons_bin" >/dev/null &
 	consumer=$!
 	active_pids+=("$consumer")
 
@@ -157,58 +165,13 @@ run_one_pair() {
 		echo "  -> $c_out ($(wc -l <"$c_out") samples)"
 	fi
 
+	if [ -f updates.log ]; then
+		"$env_dir/bin/python" "$script_dir/lib/app_latency.py" updates.log "$out_dir/app_latency-$out_workload-$ipc.json"
+	fi
+
 	active_pids=()
 	popd >/dev/null
 }
-
-if [ "$run_benchmarks" -eq 1 ] || [ "$run_stress" -eq 1 ] || [ "$run_compare" -eq 1 ]; then
-	echo "Building Bazel targets..."
-	(cd "$repo_root" && bazel build //... >/dev/null)
-fi
-
-if [ "$run_benchmarks" -eq 1 ]; then
-	workloads=(market-data cpu-intensive io-intensive)
-	ipcs=(shm unix net)
-	total=$((${#workloads[@]} * ${#ipcs[@]}))
-	idx=0
-
-	for workload in "${workloads[@]}"; do
-		for ipc in "${ipcs[@]}"; do
-			idx=$((idx + 1))
-			echo "[baseline $idx/$total] Running $workload / $ipc..."
-			run_one_pair "$workload" "$workload" "$ipc"
-		done
-	done
-fi
-
-if [ "$run_stress" -eq 1 ]; then
-	if ! command -v stress-ng >/dev/null 2>&1; then
-		echo "Error: stress-ng not found. Install it (e.g. 'sudo dnf install -y stress-ng')." >&2
-		exit 1
-	fi
-
-	stress_workloads=(cpu-intensive io-intensive)
-	ipcs=(shm unix net)
-	total=$((${#stress_workloads[@]} * ${#ipcs[@]}))
-	idx=0
-
-	echo "Starting stress-ng (--cpu 0)..."
-	stress-ng --cpu 0 >/dev/null 2>&1 &
-	stress_pid=$!
-	sleep 1
-
-	for workload in "${stress_workloads[@]}"; do
-		for ipc in "${ipcs[@]}"; do
-			idx=$((idx + 1))
-			echo "[stress $idx/$total] Running stress-$workload / $ipc..."
-			run_one_pair "stress-$workload" "$workload" "$ipc"
-		done
-	done
-
-	kill "$stress_pid" 2>/dev/null || true
-	wait "$stress_pid" 2>/dev/null || true
-	stress_pid=""
-fi
 
 find_python() {
 	for cmd in python python3; do
@@ -235,6 +198,57 @@ if [ ! -f "$stamp_file" ] || [ "$req_file" -nt "$stamp_file" ]; then
 	echo "Installing requirements from $req_file..."
 	"$env_dir/bin/pip" install --quiet -r "$req_file"
 	touch "$stamp_file"
+fi
+
+if [ "$run_benchmarks" -eq 1 ] || [ "$run_stress" -eq 1 ] || [ "$run_compare" -eq 1 ]; then
+	echo "Building Bazel targets..."
+	(cd "$repo_root" && bazel build //... >/dev/null)
+fi
+
+if [ "$run_benchmarks" -eq 1 ]; then
+	workloads=(market-data cpu-intensive io-intensive)
+	total=10
+	idx=0
+
+	for workload in "${workloads[@]}"; do
+		ipcs=(shm unix net)
+		[ "$workload" = "io-intensive" ] && ipcs=(shm unix net iovec)
+		for ipc in "${ipcs[@]}"; do
+			idx=$((idx + 1))
+			echo "[baseline $idx/$total] Running $workload / $ipc..."
+			run_one_pair "$workload" "$workload" "$ipc"
+		done
+	done
+fi
+
+if [ "$run_stress" -eq 1 ]; then
+	if ! command -v stress-ng >/dev/null 2>&1; then
+		echo "Error: stress-ng not found. Install it (e.g. 'sudo dnf install -y stress-ng')." >&2
+		exit 1
+	fi
+
+	stress_workloads=(cpu-intensive io-intensive)
+	total=7
+	idx=0
+
+	echo "Starting stress-ng (--cpu 0)..."
+	stress-ng --cpu 0 >/dev/null 2>&1 &
+	stress_pid=$!
+	sleep 1
+
+	for workload in "${stress_workloads[@]}"; do
+		ipcs=(shm unix net)
+		[ "$workload" = "io-intensive" ] && ipcs=(shm unix net iovec)
+		for ipc in "${ipcs[@]}"; do
+			idx=$((idx + 1))
+			echo "[stress $idx/$total] Running stress-$workload / $ipc..."
+			run_one_pair "stress-$workload" "$workload" "$ipc"
+		done
+	done
+
+	kill "$stress_pid" 2>/dev/null || true
+	wait "$stress_pid" 2>/dev/null || true
+	stress_pid=""
 fi
 
 if [ "$run_compare" -eq 1 ]; then

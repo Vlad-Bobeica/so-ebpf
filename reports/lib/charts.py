@@ -14,6 +14,7 @@ IPC_COLORS = {
     "shm": "#2a9d8f",
     "unix": "#e9c46a",
     "net": "#e76f51",
+    "iovec": "#457b9d",
 }
 BUCKET_COLORS = ["#264653", "#2a9d8f", "#e9c46a", "#f4a261", "#e76f51"]
 
@@ -548,6 +549,77 @@ def plot_latency_charts(
     return generated
 
 
+def plot_app_latency_correlation(
+    runs: list[RunData],
+    out_dir: Path,
+    fmt: str,
+    log_scale: bool = False,
+) -> Path | None:
+    app_runs = [r for r in runs if r.role == "consumer" and r.app_latency]
+    if not app_runs:
+        return None
+
+    labels = [f"{r.workload}\n({r.ipc})" for r in app_runs]
+    x = np.arange(len(app_runs))
+    scale_suffix = " [log]" if log_scale else ""
+
+    fig, (ax_app, ax_corr) = plt.subplots(1, 2, figsize=(max(13, 1.8 * len(app_runs) + 4), 5.2))
+
+    # Left: App end-to-end message latency (p50, p95, p99)
+    width = 0.25
+    app_series = [
+        ("App p50", [float(r.app_latency["p50_us"]) for r in app_runs], "#2a9d8f"),
+        ("App p95", [float(r.app_latency["p95_us"]) for r in app_runs], "#f4a261"),
+        ("App p99", [float(r.app_latency["p99_us"]) for r in app_runs], "#e76f51"),
+    ]
+    all_app: list[float] = []
+    for idx, (name, vals, color) in enumerate(app_series):
+        all_app.extend(vals)
+        bars = ax_app.bar(x + (idx - 1) * width, vals, width, label=name, color=color)
+        ax_app.bar_label(
+            bars,
+            labels=[_fmt_us(v) if v > 0 else "0" for v in vals],
+            padding=4,
+            fontsize=7.5,
+            rotation=35,
+        )
+    ax_app.set_title(f"App Message Latency (p50 / p95 / p99){scale_suffix}")
+    ax_app.set_ylabel("Latency (us)")
+    ax_app.set_xticks(x, labels, fontsize=8)
+    _apply_y_scale(ax_app, all_app, log_scale)
+    ax_app.grid(axis="y", linestyle="--", alpha=0.4)
+    ax_app.legend()
+
+    # Right: App p99 vs Kernel Syscall p99
+    c_width = 0.34
+    app_p99 = [float(r.app_latency["p99_us"]) for r in app_runs]
+    kern_p99 = [r.avg_p99_us for r in app_runs]
+    b1 = ax_corr.bar(x - c_width / 2, app_p99, c_width, label="App p99 (updates.log)", color="#e76f51")
+    b2 = ax_corr.bar(x + c_width / 2, kern_p99, c_width, label="Kernel syscall p99 (eBPF)", color="#264653")
+    ax_corr.bar_label(
+        b1,
+        labels=[_fmt_us(v) if v > 0 else "0" for v in app_p99],
+        padding=4,
+        fontsize=7.5,
+        rotation=35,
+    )
+    ax_corr.bar_label(
+        b2,
+        labels=[_fmt_us(v) if v > 0 else "0" for v in kern_p99],
+        padding=4,
+        fontsize=7.5,
+        rotation=35,
+    )
+    ax_corr.set_title(f"App p99 vs Kernel Syscall p99{scale_suffix}")
+    ax_corr.set_ylabel("Latency (us)")
+    ax_corr.set_xticks(x, labels, fontsize=8)
+    _apply_y_scale(ax_corr, app_p99 + kern_p99, log_scale)
+    ax_corr.grid(axis="y", linestyle="--", alpha=0.4)
+    ax_corr.legend()
+
+    return _save(fig, out_dir / f"app_vs_kernel_latency.{fmt}")
+
+
 def plot_bonus_metrics(runs: list[RunData], role: str, out_dir: Path, fmt: str) -> list[Path]:
     role_runs = [r for r in runs if r.role == role]
     metric_names = sorted({k for r in role_runs for k in r.extra_metrics})
@@ -607,4 +679,7 @@ def generate_all_charts(
         generated.extend(plot_io_charts(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_latency_charts(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_bonus_metrics(runs, role, out_dir, fmt))
+    app_chart = plot_app_latency_correlation(runs, out_dir, fmt, log_scale=log_scale)
+    if app_chart is not None:
+        generated.append(app_chart)
     return generated
