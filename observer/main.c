@@ -36,6 +36,30 @@ static int parse_pid(const char *str, pid_t *pid)
 	return 0;
 }
 
+static int parse_targets(int argc, char **argv, pid_t *pids, int *ntargets)
+{
+	int count = argc - 1;
+	int i, j;
+
+	if (count < 1 || count > MAX_TARGETS)
+		return -1;
+
+	for (i = 0; i < count; i++) {
+		if (parse_pid(argv[i + 1], &pids[i]) != 0)
+			return -1;
+
+		for (j = 0; j < i; j++) {
+			if (pids[j] == pids[i]) {
+				fprintf(stderr, "Duplicate PID: %d\n", pids[i]);
+				return -1;
+			}
+		}
+	}
+
+	*ntargets = count;
+	return 0;
+}
+
 static void stats_add(struct syscall_stats *dst,
 			  const struct syscall_stats *src)
 {
@@ -57,6 +81,13 @@ static void stats_add(struct syscall_stats *dst,
 	dst->io_errors += src->io_errors;
 	for (b = 0; b < IO_HIST_BUCKETS; b++)
 		dst->io_duration_hist[b] += src->io_duration_hist[b];
+
+	// latency stats
+	dst->futex_time_ns += src->futex_time_ns;
+	dst->wait_time_ns += src->wait_time_ns;
+	dst->io_time_ns += src->io_time_ns;
+	dst->other_time_ns += src->other_time_ns;
+	dst->involuntary_switches += src->involuntary_switches;
 }
 
 static void stats_sub(struct syscall_stats *dst,
@@ -80,18 +111,76 @@ static void stats_sub(struct syscall_stats *dst,
 	dst->io_errors -= src->io_errors;
 	for (b = 0; b < IO_HIST_BUCKETS; b++)
 		dst->io_duration_hist[b] -= src->io_duration_hist[b];
+
+	// latency stats
+	dst->futex_time_ns -= src->futex_time_ns;
+	dst->wait_time_ns -= src->wait_time_ns;
+	dst->io_time_ns -= src->io_time_ns;
+	dst->other_time_ns -= src->other_time_ns;
+	dst->involuntary_switches -= src->involuntary_switches;
 }
 
-static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-			   int ncpus, struct syscall_stats *total)
+// read the current worst-syscall outlier
+// then reset the slot to zero for the next interval
+static int read_and_reset_outlier(const struct bpf_map *map,
+				  struct outlier *out)
 {
-	// only valid key for the single-entry per-CPU map
+	struct outlier zero_outlier = {0};
 	__u32 zero = 0;
+	int err;
+
+	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), out, sizeof(*out), 0);
+
+	bpf_map__update_elem(map, &zero, sizeof(zero),
+			     &zero_outlier, sizeof(zero_outlier), 0);
+
+	return err;
+}
+
+// approximate percentile from a bucketed histogram
+static double percentile_us(const __u64 *hist, double pct)
+{
+	static const __u64 bounds_us[SYSCALL_HIST_BUCKETS - 1] = {
+		10, 100, 1000, 10000
+	};
+	__u64 total = 0, cumsum = 0, target;
+	int b;
+
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		total += hist[b];
+	if (total == 0)
+		return 0.0;
+
+	target = (__u64)(total * pct);
+
+	for (b = 0; b < SYSCALL_HIST_BUCKETS - 1; b++) {
+		__u64 lo, hi;
+		double pos;
+
+		if (hist[b] == 0 || cumsum + hist[b] < target) {
+			cumsum += hist[b];
+			continue;
+		}
+
+		lo = (b == 0) ? 0 : bounds_us[b - 1];
+		hi = bounds_us[b];
+		pos = (target - cumsum) / (double)hist[b];
+		return lo + pos * (double)(hi - lo);
+	}
+
+	// if target fell in the catch-all bucket, return its low edge
+	return (double)bounds_us[SYSCALL_HIST_BUCKETS - 2];
+}
+
+static int read_totals(const struct bpf_map *map, __u32 slot,
+			   struct syscall_stats *percpu, int ncpus,
+			   struct syscall_stats *total)
+{
 	int cpu;
 	int err;
 	size_t value_size = (size_t)ncpus * sizeof(*percpu);
 
-	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), percpu, value_size, 0);
+	err = bpf_map__lookup_elem(map, &slot, sizeof(slot), percpu, value_size, 0);
 	if (err)
 		return err;
 
@@ -104,7 +193,52 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 	return 0;
 }
 
-static void print_sample(pid_t pid, const struct syscall_stats *s)
+static const char *syscall_name(unsigned int nr)
+{
+	switch (nr) {
+	case __NR_read:			return "read";
+	case __NR_write:		return "write";
+	case __NR_pread64:		return "pread64";
+	case __NR_pwrite64:		return "pwrite64";
+	case __NR_readv:		return "readv";
+	case __NR_writev:		return "writev";
+	case __NR_preadv:		return "preadv";
+	case __NR_pwritev:		return "pwritev";
+	case __NR_fsync:		return "fsync";
+	case __NR_fdatasync:	return "fdatasync";
+	case __NR_futex:		return "futex";
+	case __NR_epoll_wait:	return "epoll_wait";
+	case __NR_epoll_pwait:	return "epoll_pwait";
+	case __NR_poll:			return "poll";
+	case __NR_ppoll:		return "ppoll";
+	case __NR_select:		return "select";
+	case __NR_pselect6:		return "pselect6";
+	case __NR_mmap:			return "mmap";
+	case __NR_munmap:		return "munmap";
+	case __NR_openat:		return "openat";
+	case __NR_close:		return "close";
+	case __NR_nanosleep:	return "nanosleep";
+	default:				return NULL;
+	}
+}
+
+static const char *diagnose(const struct syscall_stats *s,
+			    double futex_pct, double wait_pct,
+			    double io_pct)
+{
+	if (futex_pct > 30.0) {
+		if (s->involuntary_switches > 0)
+			return "futex_with_preemption";
+		return "futex_contended";
+	}
+	if (io_pct > 40.0)
+		return "io_bound";
+	if (wait_pct > 50.0)
+		return "blocked_in_wait";
+	return "none";
+}
+
+static void print_sample(time_t ts, pid_t pid, const struct syscall_stats *s)
 {
 	unsigned long long calls = 0;
 	int b;
@@ -113,7 +247,7 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 		calls += s->duration_hist[b];
 
 	// core stats
-	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
+	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)ts, pid);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
 	printf(",\"unmatched_exits\":%llu",
@@ -140,22 +274,51 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 			   (unsigned long long)s->io_duration_hist[b]);
 	printf("]");
 
+	// percentile stats
+	printf(",\"p50_us\":%.1f", p50);
+	printf(",\"p99_us\":%.1f", p99);
+	printf(",\"p999_us\":%.1f", p999);
+
+	// time budget stats
+	printf(",\"time_in_futex_pct\":%.1f", futex_pct);
+	printf(",\"time_in_wait_pct\":%.1f", wait_pct);
+	printf(",\"time_in_io_pct\":%.1f", io_pct);
+	printf(",\"involuntary_switches\":%llu",
+		   (unsigned long long)s->involuntary_switches);
+
+	// worst syscall information
+	printf(",\"worst_syscall\":{\"nr\":%u",
+		   (unsigned int)worst->nr);
+	name = syscall_name(worst->nr);
+	if (name)
+		printf(",\"name\":\"%s\"", name);
+	printf(",\"duration_us\":%llu,\"ret\":%d}",
+		   (unsigned long long)(worst->duration_ns / 1000),
+		   worst->ret);
+
+	// single sentence diagnosis
+	printf(",\"diagnosis\":\"%s\"", diagnose(s, futex_pct, wait_pct, io_pct));
+
 	printf("}\n");
 	fflush(stdout);
 }
 
 int main(int argc, char **argv)
 {
-	struct syscall_stats prev = {0}, cur, delta;
+	struct syscall_stats prev[MAX_TARGETS] = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
 	struct observer_bpf *skel = NULL;
+	struct outlier worst;
+	pid_t pids[MAX_TARGETS];
+	int ntargets = 0;
 	int ret = 1;
 	int ncpus;
-	pid_t pid;
 	int err;
+	int i;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
+	if (parse_targets(argc, argv, pids, &ntargets) != 0) {
+		fprintf(stderr, "Usage: %s PID [PID ...] (up to %d PIDs)\n",
+			argv[0], MAX_TARGETS);
 		return 1;
 	}
 
@@ -177,36 +340,70 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Failed to open BPF object\n");
 		goto out;
 	}
-	skel->rodata->target_tgid = pid;
 
 	err = observer_bpf__load(skel);
-	if (!err)
-		err = observer_bpf__attach(skel);
 	if (err) {
-		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
+		fprintf(stderr, "Failed to load BPF programs: %s\n",
+			strerror(-err));
+		goto out;
+	}
+
+	/* Populate target_slots before attaching so no initial events are missed. */
+	for (i = 0; i < ntargets; i++) {
+		__u32 tgid = (__u32)pids[i];
+		__u32 slot = (__u32)i;
+
+		err = bpf_map__update_elem(skel->maps.target_slots,
+					   &tgid, sizeof(tgid),
+					   &slot, sizeof(slot), BPF_ANY);
+		if (err) {
+			fprintf(stderr, "Failed to register PID %d: %s\n",
+				pids[i], strerror(-err));
+			goto out;
+		}
+	}
+
+	err = observer_bpf__attach(skel);
+	if (err) {
+		fprintf(stderr, "Failed to attach BPF programs: %s\n",
 			strerror(-err));
 		goto out;
 	}
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	fprintf(stderr, "Watching %d PID(s):", ntargets);
+	for (i = 0; i < ntargets; i++)
+		fprintf(stderr, " %d", pids[i]);
+	fprintf(stderr, "; Ctrl-C to stop.\n");
 
 	while (!stopping) {
+		time_t now;
+
 		sleep(SAMPLE_INTERVAL_SEC);
 		if (stopping)
 			break; /* don't emit a partial interval */
 
-		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
-		if (err) {
-			fprintf(stderr, "Failed to read stats: %s\n",
-				strerror(-err));
-			goto out;
+		now = time(NULL);
+		for (i = 0; i < ntargets; i++) {
+			err = read_totals(skel->maps.stats, (__u32)i,
+					  percpu, ncpus, &cur);
+			if (err) {
+				fprintf(stderr, "Failed to read stats for PID %d: %s\n",
+					pids[i], strerror(-err));
+				goto out;
+			}
+			err = read_and_reset_outlier(skel->maps.worst_syscall, &worst);
+			if (err) {
+				// not fatal because outlier is informational
+				// zero it so we still print
+				memset(&worst, 0, sizeof(worst));
+			}
+			delta = cur;
+			stats_sub(&delta, &prev[i]);
+			prev[i] = cur;
+			print_sample(now, pids[i], &delta);
 		}
-		delta = cur;
-		stats_sub(&delta, &prev);
-		prev = cur;
-		print_sample(pid, &delta);
 	}
 	ret = 0;
 

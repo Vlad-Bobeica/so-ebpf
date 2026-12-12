@@ -16,6 +16,15 @@ BASE_FIELDS = {
     "start_failures",
     "syscall_duration_histogram",
 }
+IO_FIELDS = {
+    "read_bytes",
+    "write_bytes",
+    "read_operations",
+    "write_operations",
+    "io_errors",
+    "io_duration_histogram_us",
+}
+KNOWN_FIELDS = BASE_FIELDS | IO_FIELDS
 IPC_ORDER = ["shm", "unix", "net"]
 WORKLOAD_ORDER = ["market-data", "cpu-intensive", "io-intensive"]
 
@@ -38,6 +47,19 @@ class RunData:
     total_start_failures: int
     histogram_totals: list[int]
     histogram_pct: list[float]
+    has_io_stats: bool = False
+    read_bytes_per_sec: list[int] = field(default_factory=list)
+    write_bytes_per_sec: list[int] = field(default_factory=list)
+    read_ops_per_sec: list[int] = field(default_factory=list)
+    write_ops_per_sec: list[int] = field(default_factory=list)
+    io_errors_per_sec: list[int] = field(default_factory=list)
+    total_read_bytes: int = 0
+    total_write_bytes: int = 0
+    total_read_ops: int = 0
+    total_write_ops: int = 0
+    total_io_errors: int = 0
+    io_histogram_totals: list[int] = field(default_factory=lambda: [0] * len(BUCKET_LABELS))
+    io_histogram_pct: list[float] = field(default_factory=lambda: [0.0] * len(BUCKET_LABELS))
     extra_metrics: dict[str, list[float]] = field(default_factory=dict)
 
     @property
@@ -117,11 +139,31 @@ def load_run(path: Path) -> RunData | None:
         for count in hist_totals
     ]
 
+    # First-class I/O stats (present when observer includes I/O tracking)
+    has_io_stats = any(k in s for s in samples for k in IO_FIELDS)
+    read_bytes_per_sec = [int(s.get("read_bytes", 0)) for s in samples]
+    write_bytes_per_sec = [int(s.get("write_bytes", 0)) for s in samples]
+    read_ops_per_sec = [int(s.get("read_operations", 0)) for s in samples]
+    write_ops_per_sec = [int(s.get("write_operations", 0)) for s in samples]
+    io_errors_per_sec = [int(s.get("io_errors", 0)) for s in samples]
+
+    io_hist_totals = [0] * len(BUCKET_LABELS)
+    for s in samples:
+        io_hist = s.get("io_duration_histogram_us", [])
+        for i in range(min(len(io_hist), len(io_hist_totals))):
+            io_hist_totals[i] += int(io_hist[i])
+
+    io_hist_sum = sum(io_hist_totals)
+    io_hist_pct = [
+        (100.0 * count / io_hist_sum) if io_hist_sum > 0 else 0.0
+        for count in io_hist_totals
+    ]
+
     # Auto-detect any extra numeric bonus metrics present in samples
     extra_keys: set[str] = set()
     for s in samples:
         for k, v in s.items():
-            if k not in BASE_FIELDS and isinstance(v, (int, float)) and not isinstance(v, bool):
+            if k not in KNOWN_FIELDS and isinstance(v, (int, float)) and not isinstance(v, bool):
                 extra_keys.add(k)
 
     extra_metrics: dict[str, list[float]] = {
@@ -145,6 +187,19 @@ def load_run(path: Path) -> RunData | None:
         total_start_failures=total_start_fail,
         histogram_totals=hist_totals,
         histogram_pct=hist_pct,
+        has_io_stats=has_io_stats,
+        read_bytes_per_sec=read_bytes_per_sec,
+        write_bytes_per_sec=write_bytes_per_sec,
+        read_ops_per_sec=read_ops_per_sec,
+        write_ops_per_sec=write_ops_per_sec,
+        io_errors_per_sec=io_errors_per_sec,
+        total_read_bytes=sum(read_bytes_per_sec),
+        total_write_bytes=sum(write_bytes_per_sec),
+        total_read_ops=sum(read_ops_per_sec),
+        total_write_ops=sum(write_ops_per_sec),
+        total_io_errors=sum(io_errors_per_sec),
+        io_histogram_totals=io_hist_totals,
+        io_histogram_pct=io_hist_pct,
         extra_metrics=extra_metrics,
     )
 
