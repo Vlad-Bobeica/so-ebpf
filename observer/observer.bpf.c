@@ -57,11 +57,23 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
-	/*
-	 * TODO 2: If the current thread belongs to target_tgid, store the
-	 * entry timestamp (bpf_ktime_get_ns()) in syscall_start, keyed by
-	 * pid_tgid. Increment start_failures if the update fails.
-	 */
+	// pid of process that triggered the tracepoint
+	__u64 pid_tgid = bpf_get_current_pid_tgid();
+	if (!is_target(pid_tgid)) // filter out if not target
+		return 0;
+
+	// timestamp of entry
+	__u64 ts = bpf_ktime_get_ns();
+
+	// insert timestamp into syscall_start map
+	int err = bpf_map_update_elem(&syscall_start, &pid_tgid, &ts, BPF_ANY);
+	if (err) {
+		// get current CPU's struct syscall_stats
+		struct syscall_stats *s = this_cpu_stats();
+		if (s) // mandatory for epbf verifier
+			s->start_failures += 1;
+	}
+
 	return 0;
 }
 
