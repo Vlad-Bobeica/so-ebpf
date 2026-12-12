@@ -137,38 +137,45 @@ static int read_and_reset_outlier(const struct bpf_map *map, __u32 slot,
 	return err;
 }
 
-// approximate percentile from a bucketed histogram
+// approximate percentile (in microseconds) from a bucketed histogram
+// using linear interpolation inside the bucket that contains the target rank
 static double percentile_us(const __u64 *hist, double pct)
 {
+	// upper bounds of buckets 0..3 (<10us, <100us, <1ms, <10ms); bucket 4 is >=10ms
 	static const __u64 bounds_us[SYSCALL_HIST_BUCKETS - 1] = {
 		10, 100, 1000, 10000
 	};
 	__u64 total = 0, cumsum = 0, target;
 	int b;
 
+	// sum all buckets to get total sample count in this interval
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		total += hist[b];
 	if (total == 0)
 		return 0.0;
 
+	// target sample rank for the requested percentile (e.g. 0.50, 0.99, 0.999)
 	target = (__u64)(total * pct);
 
+	// walk bounded buckets until cumulative count reaches target
 	for (b = 0; b < SYSCALL_HIST_BUCKETS - 1; b++) {
 		__u64 lo, hi;
 		double pos;
 
+		// skip empty buckets or buckets that still fall below target rank
 		if (hist[b] == 0 || cumsum + hist[b] < target) {
 			cumsum += hist[b];
 			continue;
 		}
 
+		// interpolate linearly between this bucket's lower and upper bounds
 		lo = (b == 0) ? 0 : bounds_us[b - 1];
 		hi = bounds_us[b];
 		pos = (target - cumsum) / (double)hist[b];
 		return lo + pos * (double)(hi - lo);
 	}
 
-	// if target fell in the catch-all bucket, return its low edge
+	// if target fell in the unbounded >=10ms bucket, return its lower bound
 	return (double)bounds_us[SYSCALL_HIST_BUCKETS - 2];
 }
 
