@@ -25,6 +25,11 @@
 	- I/O data:
 		- counters for number of read/written bytes, number of read/write operations, and I/O errors
 		- histogram of duration only for I/O syscalls
+	- Diagnostic data:
+		- time budgets - accumulate deltas for every syscall into the category they belong to
+		- percentiles - linear interpolation within each histogram bucket
+		- counter for involuntary context switches
+		- worst syscall per interval for determining which call is the tail
 
 ### ./observer/main.c
 * user-space half that loads and attaches the kernel-side eBPF program, registers `1 .. MAX_TARGETS` target PIDs in `target_slots` before attaching, and once per second reads each target's slot from `stats`, converts cumulative counters into per-interval deltas, and emits one JSON line per watched PID
