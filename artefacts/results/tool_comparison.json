@@ -1,0 +1,446 @@
+[
+  {
+    "workload": "cpu-intensive",
+    "ipc": "shm",
+    "modes": {
+      "none": {
+        "mean_ms": 39381.85101866668,
+        "stdev_ms": 133.16348962591417,
+        "trials_ms": [
+          39519.79136,
+          39254.04326099999,
+          39371.718435000046
+        ]
+      },
+      "observer": {
+        "mean_ms": 39460.98390699998,
+        "stdev_ms": 221.65746849547014,
+        "trials_ms": [
+          39357.12868999997,
+          39310.321772999945,
+          39715.50125800002
+        ],
+        "mean_syscalls": 8,
+        "mean_errors": 1
+      },
+      "strace": {
+        "mean_ms": 39295.41594066662,
+        "stdev_ms": 43.739629126577086,
+        "trials_ms": [
+          39311.12883099991,
+          39245.99046899994,
+          39329.12852200002
+        ],
+        "mean_syscalls": 39,
+        "mean_errors": 2,
+        "top_syscalls": [
+          {
+            "name": "mmap",
+            "calls": 8,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "close",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "fstat",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "mprotect",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "brk",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workload": "cpu-intensive",
+    "ipc": "unix",
+    "modes": {
+      "none": {
+        "mean_ms": 8604.125775999895,
+        "stdev_ms": 109.32897281217336,
+        "trials_ms": [
+          8726.561908999884,
+          8516.264336999939,
+          8569.551081999862
+        ]
+      },
+      "observer": {
+        "mean_ms": 8671.794376333386,
+        "stdev_ms": 27.71032204480793,
+        "trials_ms": [
+          8689.805160000105,
+          8639.885476000018,
+          8685.692493000033
+        ],
+        "mean_syscalls": 15,
+        "mean_errors": 1
+      },
+      "strace": {
+        "mean_ms": 8585.267178333348,
+        "stdev_ms": 157.81654828157073,
+        "trials_ms": [
+          8760.325603999945,
+          8541.578285000014,
+          8453.897646000087
+        ],
+        "mean_syscalls": 47,
+        "mean_errors": 2,
+        "top_syscalls": [
+          {
+            "name": "readv",
+            "calls": 10,
+            "errors": 0,
+            "seconds": 0.000206,
+            "pct": 100.0
+          },
+          {
+            "name": "mmap",
+            "calls": 7,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "close",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "fstat",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "mprotect",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workload": "cpu-intensive",
+    "ipc": "net",
+    "modes": {
+      "none": {
+        "mean_ms": 4528.279037000023,
+        "stdev_ms": 11.92856360224173,
+        "trials_ms": [
+          4541.459555000074,
+          4518.225240999982,
+          4525.152315000014
+        ]
+      },
+      "observer": {
+        "mean_ms": 4546.189957000024,
+        "stdev_ms": 7.990016318203705,
+        "trials_ms": [
+          4555.414373000076,
+          4541.72931700009,
+          4541.426180999906
+        ],
+        "mean_syscalls": 9829.333333333334,
+        "mean_errors": 1
+      },
+      "strace": {
+        "mean_ms": 4818.8551023332975,
+        "stdev_ms": 2.8739988160171306,
+        "trials_ms": [
+          4819.0426319999915,
+          4821.630744000004,
+          4815.891930999896
+        ],
+        "mean_syscalls": 10038,
+        "mean_errors": 2,
+        "top_syscalls": [
+          {
+            "name": "recvfrom",
+            "calls": 10001,
+            "errors": 0,
+            "seconds": 8e-05,
+            "pct": 14.49
+          },
+          {
+            "name": "mmap",
+            "calls": 7,
+            "errors": 0,
+            "seconds": 3.4e-05,
+            "pct": 6.16
+          },
+          {
+            "name": "mprotect",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 1.2e-05,
+            "pct": 2.17
+          },
+          {
+            "name": "fstat",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 4e-06,
+            "pct": 0.72
+          },
+          {
+            "name": "brk",
+            "calls": 3,
+            "errors": 0,
+            "seconds": 3e-06,
+            "pct": 0.54
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workload": "io-intensive",
+    "ipc": "shm",
+    "modes": {
+      "none": {
+        "mean_ms": 5735.856926000072,
+        "stdev_ms": 151.75719098346647,
+        "trials_ms": [
+          5582.596702000046,
+          5738.909033000027,
+          5886.065043000144
+        ]
+      },
+      "observer": {
+        "mean_ms": 5690.089839333344,
+        "stdev_ms": 213.44969560817188,
+        "trials_ms": [
+          5689.576419000105,
+          5476.897316999839,
+          5903.795782000088
+        ],
+        "mean_syscalls": 29693,
+        "mean_errors": 0
+      },
+      "strace": {
+        "mean_ms": 5989.323655666719,
+        "stdev_ms": 168.46821537489768,
+        "trials_ms": [
+          6011.718252000037,
+          6145.474501000081,
+          5810.778214000038
+        ],
+        "mean_syscalls": 38843,
+        "mean_errors": 2,
+        "top_syscalls": [
+          {
+            "name": "futex",
+            "calls": 19523,
+            "errors": 0,
+            "seconds": 0.027793,
+            "pct": 6.68
+          },
+          {
+            "name": "write",
+            "calls": 10066,
+            "errors": 0,
+            "seconds": 0.017818,
+            "pct": 4.29
+          },
+          {
+            "name": "fsync",
+            "calls": 10001,
+            "errors": 0,
+            "seconds": 0.369709,
+            "pct": 88.91
+          },
+          {
+            "name": "mmap",
+            "calls": 8,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "openat",
+            "calls": 4,
+            "errors": 0,
+            "seconds": 0.00022,
+            "pct": 0.05
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workload": "io-intensive",
+    "ipc": "unix",
+    "modes": {
+      "none": {
+        "mean_ms": 5713.862456333345,
+        "stdev_ms": 40.99528684544731,
+        "trials_ms": [
+          5753.07536299988,
+          5717.220639000061,
+          5671.291367000094
+        ]
+      },
+      "observer": {
+        "mean_ms": 5783.755496333394,
+        "stdev_ms": 140.23308575000758,
+        "trials_ms": [
+          5840.669208000008,
+          5624.012920000041,
+          5886.584361000132
+        ],
+        "mean_syscalls": 29756.666666666668,
+        "mean_errors": 0.3333333333333333
+      },
+      "strace": {
+        "mean_ms": 5913.474918999934,
+        "stdev_ms": 91.55467445787914,
+        "trials_ms": [
+          6018.754101000013,
+          5869.170721999808,
+          5852.4999339999795
+        ],
+        "mean_syscalls": 30106,
+        "mean_errors": 2,
+        "top_syscalls": [
+          {
+            "name": "write",
+            "calls": 10066,
+            "errors": 0,
+            "seconds": 0.020294,
+            "pct": 4.72
+          },
+          {
+            "name": "fsync",
+            "calls": 10001,
+            "errors": 0,
+            "seconds": 0.390653,
+            "pct": 90.81
+          },
+          {
+            "name": "recvfrom",
+            "calls": 10001,
+            "errors": 0,
+            "seconds": 0.018453,
+            "pct": 4.29
+          },
+          {
+            "name": "mmap",
+            "calls": 7,
+            "errors": 0,
+            "seconds": 5.8e-05,
+            "pct": 0.01
+          },
+          {
+            "name": "close",
+            "calls": 4,
+            "errors": 0,
+            "seconds": 2.5e-05,
+            "pct": 0.01
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workload": "io-intensive",
+    "ipc": "net",
+    "modes": {
+      "none": {
+        "mean_ms": 5761.010140666637,
+        "stdev_ms": 94.8758525768932,
+        "trials_ms": [
+          5672.861550999869,
+          5861.420898000006,
+          5748.747973000036
+        ]
+      },
+      "observer": {
+        "mean_ms": 5699.483514666781,
+        "stdev_ms": 142.18125548941208,
+        "trials_ms": [
+          5700.743615000192,
+          5556.676397000047,
+          5841.030532000104
+        ],
+        "mean_syscalls": 29800,
+        "mean_errors": 0.6666666666666666
+      },
+      "strace": {
+        "mean_ms": 5829.714376000008,
+        "stdev_ms": 74.74249211512975,
+        "trials_ms": [
+          5915.95461199995,
+          5789.493637000078,
+          5783.694878999995
+        ],
+        "mean_syscalls": 30108,
+        "mean_errors": 2,
+        "top_syscalls": [
+          {
+            "name": "write",
+            "calls": 10066,
+            "errors": 0,
+            "seconds": 0.018516,
+            "pct": 4.65
+          },
+          {
+            "name": "recvfrom",
+            "calls": 10003,
+            "errors": 0,
+            "seconds": 0.010725,
+            "pct": 2.69
+          },
+          {
+            "name": "fsync",
+            "calls": 10001,
+            "errors": 0,
+            "seconds": 0.368713,
+            "pct": 92.64
+          },
+          {
+            "name": "mmap",
+            "calls": 7,
+            "errors": 0,
+            "seconds": 0.0,
+            "pct": 0.0
+          },
+          {
+            "name": "close",
+            "calls": 4,
+            "errors": 0,
+            "seconds": 5.4e-05,
+            "pct": 0.01
+          }
+        ]
+      }
+    }
+  }
+]
