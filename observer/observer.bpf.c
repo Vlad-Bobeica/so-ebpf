@@ -1,5 +1,6 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
+#include <asm/unistd.h> // defines for syscall numbers
 #include "observer.h"
 
 #define NSEC_PER_USEC 1000ULL
@@ -52,6 +53,36 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 		return 3;
 	// >= 10 ms (no upper bound) -> bucket 4
 	return 4;
+}
+
+// for classification of syscall by which I/O type it is
+enum io_type {
+	IO_NONE = 0, // not an I/O syscall
+	IO_READ,     // moves bytes into user space
+	IO_WRITE,    // moves bytes out of user space
+	IO_OTHER,    // I/O op with no byte count (fsync family)
+};
+
+static __always_inline enum io_type classify_io_syscall(long nr)
+{
+	switch (nr) {
+	case __NR_read:
+	case __NR_pread64:
+	case __NR_readv:
+	case __NR_preadv:
+		return IO_READ;
+	case __NR_write:
+	case __NR_pwrite64:
+	case __NR_writev:
+	case __NR_pwritev:
+		return IO_WRITE;
+	case __NR_fsync:
+	case __NR_fdatasync:
+	case __NR_sync_file_range:
+		return IO_OTHER;
+	default:
+		return IO_NONE;
+	}
 }
 
 SEC("tracepoint/raw_syscalls/sys_enter")
@@ -108,6 +139,30 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	// check if syscall produced error
 	if (ctx->ret < 0)
     	s->errors += 1;
+
+	// get type of I/O syscall (IO_NONE if not I/O)
+	enum io_type io_syscall = classify_io_syscall(ctx->id);
+	if (io_syscall == IO_NONE)
+		return 0;
+
+	// increment number of read or write operations
+	if (io_syscall == IO_READ)
+		s->read_operations += 1;
+	else if (io_syscall == IO_WRITE)
+		s->write_operations += 1;
+
+	// on succesful syscall, get return value which represents number of bytes read/written
+	if (ctx->ret < 0) {
+		s->io_errors += 1;
+	} else {
+		if (io_syscall == IO_READ)
+			s->read_bytes += (__u64)ctx->ret;
+		else if (io_syscall == IO_WRITE)
+			s->write_bytes += (__u64)ctx->ret;
+	}
+
+	// add data to I/O histogram
+	s->io_duration_hist[bucket] += 1;
 
 	return 0;
 }
