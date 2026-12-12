@@ -518,32 +518,40 @@ def plot_latency_charts(
     generated.append(_save(fig, out_dir / f"time_budget_{role}.{fmt}"))
 
     # 3. Involuntary Context Switches + Worst Syscall Outlier
-    fig, (ax_sw, ax_out) = plt.subplots(1, 2, figsize=(14, 5.2))
+    h_labels = [f"{r.workload} ({r.ipc})" for r in role_runs]
+    fig_h = max(4.5, 0.45 * len(role_runs) + 1.5)
+    fig, (ax_sw, ax_out) = plt.subplots(1, 2, figsize=(14, fig_h), sharey=True)
     sw_vals = [r.total_involuntary_switches for r in role_runs]
     out_vals = [r.worst_syscall_us for r in role_runs]
-    b_sw = ax_sw.bar(x, sw_vals, color="#457b9d")
-    b_out = ax_out.bar(x, out_vals, color="#e76f51")
-    ax_sw.bar_label(b_sw, labels=[_fmt_compact(v) for v in sw_vals], padding=4, fontsize=8, rotation=30)
+    b_sw = ax_sw.barh(y, sw_vals, color="#457b9d")
+    b_out = ax_out.barh(y, out_vals, color="#e76f51")
+    ax_sw.bar_label(b_sw, labels=[_fmt_compact(v) for v in sw_vals], padding=4, fontsize=8)
     ax_out.bar_label(
         b_out,
         labels=[
-            f"{r.worst_syscall_name}\n({_fmt_us(r.worst_syscall_us)})"
+            f"{r.worst_syscall_name} ({_fmt_us(r.worst_syscall_us)})"
             if r.worst_syscall_us > 0
             else "0"
             for r in role_runs
         ],
         padding=4,
-        fontsize=7.5,
+        fontsize=8,
     )
-    for ax, title, ylabel, vals in [
+    ax_sw.set_yticks(y, h_labels, fontsize=8.5)
+    ax_sw.invert_yaxis()
+    for ax, title, xlabel, vals in [
         (ax_sw, f"Involuntary Context Switches ({role}){scale_suffix}", "Switches", sw_vals),
         (ax_out, f"Worst Syscall Outlier ({role}){scale_suffix}", "Max Duration (us)", out_vals),
     ]:
         ax.set_title(title)
-        ax.set_ylabel(ylabel)
-        ax.set_xticks(x, labels, fontsize=8)
-        _apply_y_scale(ax, vals, log_scale)
-        ax.grid(axis="y", linestyle="--", alpha=0.4)
+        ax.set_xlabel(xlabel)
+        max_v = max(vals, default=0)
+        if log_scale and max_v > 0:
+            ax.set_xscale("symlog", linthresh=1)
+            ax.set_xlim(left=0, right=max_v * 18)
+        elif max_v > 0:
+            ax.set_xlim(left=0, right=max_v * 1.38)
+        ax.grid(axis="x", linestyle="--", alpha=0.4)
     generated.append(_save(fig, out_dir / f"preemption_and_outliers_{role}.{fmt}"))
 
     return generated
