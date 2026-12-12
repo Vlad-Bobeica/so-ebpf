@@ -102,7 +102,7 @@
 # Analysis
 
 ## Summary Table
-*Paste the generated tables from `reports/out/summary.md` here:*
+*Paste the generated tables from `artefacts/charts/summary.md` here:*
 
 | Workload | IPC | Role | Samples (s) | Total Syscalls | Avg/s | Peak/s | Errors |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -124,8 +124,8 @@
 	- `net` additionally traverses the full TCP/IP loopback stack, whereas `unix` copies directly between local kernel socket buffers
 	- `shm` transfers data directly in mapped user-space memory and only enters the kernel on synchronization contention (`futex`)
 
-![IPC syscalls comparison (consumer)](reports/out/ipc_syscalls_consumer.png)
-![IPC syscalls comparison (producer)](reports/out/ipc_syscalls_producer.png)
+![IPC syscalls comparison (consumer)](artefacts/charts/ipc_syscalls_consumer.png)
+![IPC syscalls comparison (producer)](artefacts/charts/ipc_syscalls_producer.png)
 
 ## 2. Why does the `shm` variant behave differently from the socket ones?
 * **Shared memory architecture**:
@@ -136,8 +136,8 @@
 	- `<describe exact difference seen in your shm vs unix/net numbers and time-series>`
 	- note on `market-data`: because `market-data/updates.txt` only has 100 updates, the process finishes in a few milliseconds — often before `observer` finishes loading/attaching its eBPF programs in `run.sh`, which can yield `0` captured syscalls
 
-![Syscalls over time — cpu-intensive (consumer)](reports/out/timeseries_cpu-intensive_consumer.png)
-![Syscalls over time — io-intensive (consumer)](reports/out/timeseries_io-intensive_consumer.png)
+![Syscalls over time — cpu-intensive (consumer)](artefacts/charts/timeseries_cpu-intensive_consumer.png)
+![Syscalls over time — io-intensive (consumer)](artefacts/charts/timeseries_io-intensive_consumer.png)
 
 ## 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 * **Observed distribution**:
@@ -147,9 +147,9 @@
 	- `cpu-intensive` spends most of its lifetime in user-space Collatz loops; its occasional IPC syscalls mostly complete quickly (`<10us` / `<100us`) unless blocking waiting for the peer
 	- `io-intensive` writes every single update to `updates.log` and calls `fsync()` on every update (`SYNC_INTERVAL = 1`), forcing durable storage flushes that shift a large fraction of syscalls into `<100us`, `<1ms`, `<10ms`, and `>=10ms`
 
-![Syscall duration distribution overview (consumer)](reports/out/histogram_overview_consumer.png)
-![cpu-intensive duration histogram (consumer)](reports/out/histogram_cpu-intensive_consumer.png)
-![io-intensive duration histogram (consumer)](reports/out/histogram_io-intensive_consumer.png)
+![Syscall duration distribution overview (consumer)](artefacts/charts/histogram_overview_consumer.png)
+![cpu-intensive duration histogram (consumer)](artefacts/charts/histogram_cpu-intensive_consumer.png)
+![io-intensive duration histogram (consumer)](artefacts/charts/histogram_io-intensive_consumer.png)
 
 ---
 
@@ -158,16 +158,16 @@
 ## 1. I/O Activity Metrics
 * **What it does**: tracks per-process `read_bytes`, `write_bytes`, `read_operations`, `write_operations`, `io_errors`, and `io_duration_histogram_us` alongside core syscall stats
 * **How it was measured**: `classify_io_syscall()` in `observer/observer.bpf.c` inspects `ctx->id` on `raw_syscalls/sys_exit` for read/write/fsync syscall families, counts bytes from successful return values (`ctx->ret >= 0`), and buckets I/O durations in `io_duration_hist`
-* **Example output** (*paste 1–2 real JSON lines from `results/io-intensive-net-consumer.json`*):
+* **Example output** (*paste 1–2 real JSON lines from `artefacts/results/io-intensive-net-consumer.json`*):
 ```json
 <PASTE REAL JSON LINE HERE>
 ```
 * **What it shows**:
 	- `<describe read/write bytes and ops across shm, unix, and net, and how io_duration_histogram_us isolates fsync/write latency>`
 
-![I/O bytes comparison (consumer)](reports/out/io_bytes_consumer.png)
-![I/O operations comparison (consumer)](reports/out/io_ops_consumer.png)
-![I/O duration distribution overview (consumer)](reports/out/io_histogram_overview_consumer.png)
+![I/O bytes comparison (consumer)](artefacts/charts/io_bytes_consumer.png)
+![I/O operations comparison (consumer)](artefacts/charts/io_ops_consumer.png)
+![I/O duration distribution overview (consumer)](artefacts/charts/io_histogram_overview_consumer.png)
 
 ## 2. Multi-Process Observation
 * **What it does**: extends `observer` to monitor `1 .. MAX_TARGETS` (16) PIDs simultaneously in a single eBPF program (`sudo ./bazel-bin/observer/observer <PID1> [PID2 ...]`) while staying backwards-compatible with single-PID `./run.sh`
@@ -189,7 +189,7 @@
 ## 4. Extra CPU Load Scenario (`stress-ng --cpu 0`)
 * **What it does**: runs `cpu-intensive` and `io-intensive` under full CPU saturation (`stress-ng --cpu 0`) via `./reports/run.sh --benchmark-all --all-roles --log-scale` and saves outputs as `results/stress-<workload>-<ipc>-<role>.json` without overwriting baselines
 * **How it was measured**: `reports/run.sh` starts `stress-ng --cpu 0` in the background (with an `EXIT` trap for clean teardown), runs each workload/IPC pair, and plots `stress-*` alongside baseline runs
-* **Example output** (*paste 1 baseline vs 1 stressed JSON line or table rows from `reports/out/summary.md`*):
+* **Example output** (*paste 1 baseline vs 1 stressed JSON line or table rows from `artefacts/charts/summary.md`*):
 ```json
 <PASTE BASELINE JSON LINE HERE>
 <PASTE STRESSED JSON LINE HERE>
@@ -197,12 +197,12 @@
 * **What it shows**:
 	- `<describe throughput drop (avg syscalls/s), longer run duration, jump in involuntary context switches, and right-shift in p99 latency under CPU contention>`
 
-![Baseline vs. Stress impact (consumer)](reports/out/baseline_vs_stress_consumer.png)
+![Baseline vs. Stress impact (consumer)](artefacts/charts/baseline_vs_stress_consumer.png)
 
 ## 5. Observer Overhead & `strace -c` Comparison
 * **What it does**: measures the runtime overhead of our eBPF `observer` relative to an unobserved baseline and compares both overhead and total syscall counts against `strace -c`
 * **How it was measured**: `reports/compare_tools.py` (or `./reports/run.sh --compare-tools` / `--run-all`) runs `cpu-intensive` and `io-intensive` across `shm`, `unix`, and `net` for 3 trials in each mode (`none`, `observer`, `strace -c`), recording mean ± stddev wall-clock time, `%` overhead, syscall count agreement, and the top syscalls reported by `strace -c`
-* **Example output** (*paste the generated tables from `reports/out/tool_comparison.md`*):
+* **Example output** (*paste the generated tables from `artefacts/charts/tool_comparison.md`*):
 
 | Workload | IPC | Baseline (ms) | eBPF Observer (ms) | eBPF Overhead | `strace -c` (ms) | `strace` Overhead |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -213,13 +213,13 @@
 	- `<describe eBPF overhead % vs strace -c slowdown (ptrace context-switch overhead) and how closely the syscall counts match>`
 	- `<list the dominant syscalls reported by strace -c for shm vs unix/net>`
 
-![Tracer overhead comparison](reports/out/tool_overhead_comparison.png)
-![Syscall count cross-validation](reports/out/tool_syscall_validation.png)
+![Tracer overhead comparison](artefacts/charts/tool_overhead_comparison.png)
+![Syscall count cross-validation](artefacts/charts/tool_syscall_validation.png)
 
 ## 6. Latency Percentiles, Time Budgets, Preemption & Automatic Diagnosis
 * **What it does**: extends `observer` with interpolated `p50_us`/`p99_us`/`p999_us` latency percentiles, per-category syscall time budgets (`time_in_futex_pct`, `time_in_wait_pct`, `time_in_io_pct`), `involuntary_switches` via `sched_switch`, per-interval `worst_syscall` outlier tracking, and an automatic `diagnosis` label (`io_bound`, `futex_contended`, `futex_with_preemption`, `blocked_in_wait`, `none`)
 * **How it was measured**: accumulated per-category nanosecond durations and `worst_syscall` in `on_sys_exit`, counted involuntary preemptions (`prev_state == 0`) in `on_sched_switch`, and computed percentiles/percentages/diagnosis in `observer/main.c`
-* **Example output** (*paste the Latency Percentiles, Time Budget & Diagnosis table from `reports/out/summary.md`*):
+* **Example output** (*paste the Latency Percentiles, Time Budget & Diagnosis table from `artefacts/charts/summary.md`*):
 
 | Workload | IPC | Role | p50 (us) | p99 (us) | p99.9 (us) | Futex % | Wait % | I/O % | Invol. Switches | Worst Syscall | Diagnosis |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
@@ -229,14 +229,14 @@
 * **What it shows**:
 	- `<highlight which workloads diagnose as io_bound vs futex_contended/futex_with_preemption, what the worst outlier syscall is, and how stress-ng drives involuntary switches up>`
 
-![Syscall latency percentiles (consumer)](reports/out/latency_percentiles_consumer.png)
-![Syscall time budget & diagnosis (consumer)](reports/out/time_budget_consumer.png)
-![Involuntary context switches & worst syscall outlier (consumer)](reports/out/preemption_and_outliers_consumer.png)
+![Syscall latency percentiles (consumer)](artefacts/charts/latency_percentiles_consumer.png)
+![Syscall time budget & diagnosis (consumer)](artefacts/charts/time_budget_consumer.png)
+![Involuntary context switches & worst syscall outlier (consumer)](artefacts/charts/preemption_and_outliers_consumer.png)
 
 ## 7. Application-Level Latency Correlation (`updates.log`)
 * **What it does**: parses per-message end-to-end latencies (`[latency: N ns]`) logged by `io-intensive` consumers to `updates.log` and correlates application `p50`/`p95`/`p99` against kernel syscall `p99` and I/O time
 * **How it was measured**: after each `io-intensive` run, `reports/run.sh` invokes `reports/lib/app_latency.py` to summarize `updates.log` into `results/app_latency-<workload>-<ipc>.json`; `reports/generate.py` joins it with the matching eBPF consumer run
-* **Example output** (*paste the Application vs. Kernel Latency Correlation table from `reports/out/summary.md`*):
+* **Example output** (*paste the Application vs. Kernel Latency Correlation table from `artefacts/charts/summary.md`*):
 
 | Workload | IPC | Messages | App p50 (us) | App p95 (us) | App p99 (us) | App Max (us) | Kernel p99 (us) | Kernel I/O % | Diagnosis |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -245,7 +245,7 @@
 * **What it shows**:
 	- `<explain how kernel fsync/I/O tail latency directly drives end-to-end market-data message latency, and how stress-ng shifts both>`
 
-![Application vs. kernel latency correlation](reports/out/app_vs_kernel_latency.png)
+![Application vs. kernel latency correlation](artefacts/charts/app_vs_kernel_latency.png)
 
 ## 8. Batched Vector I/O (`io-intensive/net-sock-iovec`)
 * **What it does**: benchmarks the 64-packet batched `writev`/`readv` TCP variant (`net-iovec-{producer,consumer}`) alongside single-packet `net` (`send`/`recv`), `unix`, and `shm`
