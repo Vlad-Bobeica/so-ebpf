@@ -620,6 +620,82 @@ def plot_app_latency_correlation(
     return _save(fig, out_dir / f"app_vs_kernel_latency.{fmt}")
 
 
+def plot_baseline_vs_stress(
+    runs: list[RunData],
+    role: str,
+    out_dir: Path,
+    fmt: str,
+    log_scale: bool = False,
+) -> Path | None:
+    role_runs = {(r.workload, r.ipc): r for r in runs if r.role == role}
+    pairs: list[tuple[RunData, RunData]] = []
+    for r in runs:
+        if r.role != role or r.workload.startswith("stress-"):
+            continue
+        stressed = role_runs.get((f"stress-{r.workload}", r.ipc))
+        if stressed is not None:
+            pairs.append((r, stressed))
+    if not pairs:
+        return None
+
+    labels = [f"{b.workload}\n({b.ipc})" for b, _ in pairs]
+    x = np.arange(len(pairs))
+    width = 0.36
+    scale_suffix = " [log]" if log_scale else ""
+
+    fig, axes = plt.subplots(1, 3, figsize=(max(15, 2.0 * len(pairs) + 6), 5.2))
+    panels = [
+        (
+            "Avg Syscalls / sec",
+            "Syscalls / sec",
+            [b.avg_syscalls_per_sec for b, _ in pairs],
+            [s.avg_syscalls_per_sec for _, s in pairs],
+            _fmt_compact,
+        ),
+        (
+            "Syscall p99 Latency",
+            "p99 (us)",
+            [b.avg_p99_us for b, _ in pairs],
+            [s.avg_p99_us for _, s in pairs],
+            _fmt_us,
+        ),
+        (
+            "Involuntary Switches",
+            "Switches",
+            [b.total_involuntary_switches for b, _ in pairs],
+            [s.total_involuntary_switches for _, s in pairs],
+            _fmt_compact,
+        ),
+    ]
+
+    for ax, (title, ylabel, base_v, stress_v, fmt_fn) in zip(axes, panels):
+        b1 = ax.bar(x - width / 2, base_v, width, label="Baseline", color="#2a9d8f")
+        b2 = ax.bar(x + width / 2, stress_v, width, label="stress-ng --cpu 0", color="#e76f51")
+        ax.bar_label(
+            b1,
+            labels=[fmt_fn(v) if v > 0 else "0" for v in base_v],
+            padding=4,
+            fontsize=7.5,
+            rotation=35,
+        )
+        ax.bar_label(
+            b2,
+            labels=[fmt_fn(v) if v > 0 else "0" for v in stress_v],
+            padding=4,
+            fontsize=7.5,
+            rotation=35,
+        )
+        ax.set_title(f"{title} ({role}){scale_suffix}")
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(x, labels, fontsize=8)
+        _apply_y_scale(ax, base_v + stress_v, log_scale)
+        ax.grid(axis="y", linestyle="--", alpha=0.4)
+
+    handles, leg_labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, leg_labels, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 0.99))
+    return _save(fig, out_dir / f"baseline_vs_stress_{role}.{fmt}", rect=(0.0, 0.0, 1.0, 0.89))
+
+
 def plot_bonus_metrics(runs: list[RunData], role: str, out_dir: Path, fmt: str) -> list[Path]:
     role_runs = [r for r in runs if r.role == role]
     metric_names = sorted({k for r in role_runs for k in r.extra_metrics})
@@ -678,6 +754,9 @@ def generate_all_charts(
         generated.extend(plot_timeseries(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_io_charts(runs, role, out_dir, fmt, log_scale=log_scale))
         generated.extend(plot_latency_charts(runs, role, out_dir, fmt, log_scale=log_scale))
+        delta_chart = plot_baseline_vs_stress(runs, role, out_dir, fmt, log_scale=log_scale)
+        if delta_chart is not None:
+            generated.append(delta_chart)
         generated.extend(plot_bonus_metrics(runs, role, out_dir, fmt))
     app_chart = plot_app_latency_correlation(runs, out_dir, fmt, log_scale=log_scale)
     if app_chart is not None:

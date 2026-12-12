@@ -126,6 +126,37 @@ def write_markdown_summary(
         lines.append("")
         section_num += 1
 
+    by_key = {(r.workload, r.ipc, r.role): r for r in runs}
+    stress_pairs = [
+        (r, by_key[(f"stress-{r.workload}", r.ipc, r.role)])
+        for r in runs
+        if not r.workload.startswith("stress-")
+        and (f"stress-{r.workload}", r.ipc, r.role) in by_key
+    ]
+    if stress_pairs:
+        lines.append(f"## {section_num}. Baseline vs. Stress Impact (`stress-ng --cpu 0`)")
+        lines.append("")
+        lines.append(
+            "| Workload | IPC | Role | Avg/s (Base → Stress) | p99 us (Base → Stress) | Invol. Switches (Base → Stress) |"
+        )
+        lines.append(
+            "| :--- | :--- | :--- | ---: | ---: | ---: |"
+        )
+        for b, s in stress_pairs:
+            rate_pct = (
+                f" ({((s.avg_syscalls_per_sec - b.avg_syscalls_per_sec) / b.avg_syscalls_per_sec * 100.0):+.1f}%)"
+                if b.avg_syscalls_per_sec > 0
+                else ""
+            )
+            lines.append(
+                f"| {b.workload} | {b.ipc} | {b.role} | "
+                f"{b.avg_syscalls_per_sec:,.1f} → {s.avg_syscalls_per_sec:,.1f}{rate_pct} | "
+                f"{b.avg_p99_us:,.1f} → {s.avg_p99_us:,.1f} | "
+                f"{b.total_involuntary_switches:,} → {s.total_involuntary_switches:,} |"
+            )
+        lines.append("")
+        section_num += 1
+
     extra_keys = sorted({k for r in runs for k in r.extra_metrics})
     if extra_keys:
         lines.append(f"## {section_num}. Bonus Metrics Summary (mean / max)")
